@@ -1,0 +1,106 @@
+# Testing and validation
+
+Copyright (C) 2026 darshseraphic. Licensed under GNU AGPL-3.0-only; see [`../LICENSE`](../LICENSE).
+
+## Automated commands
+
+Run from the repository root with Node.js 22.21 or newer:
+
+```bash
+npm ci
+npm run check
+npm test
+npm run audit
+```
+
+- `npm run check` performs Node.js syntax checks for the server, browser code, load-test tool and test suite.
+- `npm test` starts an isolated temporary server and exercises key HTTP/API flows.
+- `npm run audit` runs `npm audit` against the committed lockfile. There are no installed third-party npm runtime dependencies; the QR Code source is bundled locally under `src/vendor/qrcode/` with its MIT notice, so authenticator setup works offline.
+
+The integration tests cover basic startup and health checks, security response headers, static asset delivery, a path traversal probe, first-run setup, administrator authentication, cookie attributes, password-hash persistence, content-type validation, cross-origin write rejection, room creation/join, participant state, SSE delivery, host-only close authorization, expired room tokens and failed-login throttling. They are smoke tests, not an exhaustive security test suite. See [PRODUCTION_SECURITY_REVIEW.md](PRODUCTION_SECURITY_REVIEW.md) for the scoped internal review and open production blockers.
+
+## Manual desktop and mobile checks
+
+On supported browsers, test at least one desktop and one mobile viewport:
+
+1. Open initial setup from the host computer using the loopback URL, choose an administrator username and password, and confirm the password.
+2. Scan the locally rendered TOTP QR code, verify the six-digit authenticator code and save the ten one-time recovery codes.
+3. Log out and back in using the username, password and a fresh TOTP code.
+4. Create a classroom and a team room.
+5. Join a room from a second browser/device on the same LAN.
+6. Confirm room code, invite link, participant count and session dashboard.
+7. Send chat messages, reactions and notes; add a marker.
+8. Verify that non-host participants cannot end the room.
+9. Test Light → Dark → System theme cycling and logo contrast.
+10. Check narrow mobile, tablet and wide desktop layouts, keyboard focus and scroll behavior.
+11. Leave/end the room and confirm temporary room content is cleared.
+12. Test password recovery from a disposable host using a TOTP code, then test an unused recovery code and verify that it cannot be reused.
+
+For camera, microphone and display capture, use a trusted HTTPS origin on remote devices and explicitly grant browser permissions.
+
+## Real LAN checks
+
+A same-machine loopback test does not validate Wi-Fi. Open `/lan-check.html` from a separate physical device using the host's printed numeric LAN IPv4 address or the direct-IP QR code. Then use [REAL_DEVICE_LAN_TESTING.md](REAL_DEVICE_LAN_TESTING.md) to test room joining, bidirectional chat, notes, reactions, markers, room closure, HTTPS media, firewall behavior, client isolation, VLAN rules and mDNS fallback. Record the actual device/OS/browser/network and results; do not label this complete until the physical test has been run.
+
+## Synthetic control-plane load test
+
+The existing `tools/load-test.js` simulates participant joins and SSE chat fan-out. It can exercise many control-plane clients on a single test host, but it does not use real browsers or media streams.
+
+The load test signs in through the normal username/password/TOTP flow. Run it only against a disposable test instance and a temporary test data directory. On Windows PowerShell, after enrolling a test TOTP authenticator, you can load the secret from the test host configuration file (never copy it into Git):
+
+```powershell
+$configPath = Join-Path $env:LOCALAPPDATA 'SPECRI\data\config.json'
+$config = Get-Content $configPath -Raw | ConvertFrom-Json
+$securePassword = Read-Host 'Test administrator password' -AsSecureString
+$env:SPECRI_ADMIN_USERNAME = $config.adminUsername
+$env:SPECRI_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
+$env:SPECRI_ADMIN_TOTP_SECRET = $config.totpSecret
+$env:SPECRI_TEST_USERS = '1000'
+$env:SPECRI_URL = 'http://127.0.0.1:9393'
+node .\tools\load-test.js
+Remove-Item Env:SPECRI_ADMIN_USERNAME, Env:SPECRI_ADMIN_PASSWORD, Env:SPECRI_ADMIN_TOTP_SECRET, Env:SPECRI_TEST_USERS, Env:SPECRI_URL -ErrorAction SilentlyContinue
+```
+
+If you have just used the authenticator code to sign in, wait for the next 30-second TOTP period before running the script because SPECRI rejects replayed time-step codes.
+
+Use a temporary data directory and a dedicated port. Do not run the tool against a live room or production service. Record host CPU, memory, Node.js version and test settings with any results.
+
+The v2.19.2 validation run joined 1,000 synthetic participants (1,001 total including the host), opened 1,001 SSE streams and delivered the test chat event to all 1,001 streams. It ran on Node.js 22.16.0 inside a Linux container with the SPECRI process and synthetic clients on the same test host. This runtime is below the declared Node.js 22.21+ minimum. The result is repeatable control-plane evidence for that test environment, not a capacity guarantee; it does not test 1,001 physical devices, Wi-Fi clients, independent host hardware, browser rendering or media tracks.
+
+A synthetic result such as 1,001 SSE clients is not evidence of 1,001 concurrent media users, Wi-Fi clients or classroom screens. A real 1,000-viewer media benchmark requires an SFU, physical/network load, representative devices and end-to-end quality metrics. See [`SCALING.md`](SCALING.md). The physical-device test kit and instructions are in [`REAL_DEVICE_LAN_TESTING.md`](REAL_DEVICE_LAN_TESTING.md).
+
+## CI
+
+`.github/workflows/ci.yml` runs static syntax checks, integration tests and dependency audit on pushes and pull requests. The CodeQL workflow analyzes JavaScript/TypeScript source where GitHub code scanning is available. Repository owners must still enable GitHub security settings in repository settings; workflow files alone cannot turn those account/repository features on.
+
+
+## Authenticator and password-recovery coverage
+
+The automated smoke suite verifies that first-run account creation requires authenticator enrollment, the QR endpoint is not public, the generated QR SVG encodes the same `otpauth://` URI returned to the pending administrator, an enrollment-only session cannot access the dashboard, and a valid TOTP code enables 2FA. It also checks that TOTP state persists across server restarts, password-only login is rejected after enrollment, password recovery accepts a one-time recovery code, recovery codes are consumed on use, and the new password works with the authenticator factor.
+
+The QR enrollment graphic is additionally decoded in the development validation workflow against the returned `otpauth://` URI. This verifies that the QR payload is readable and not merely a syntactically valid SVG. Manual validation is still required with actual authenticator applications on supported mobile devices.
+
+## LAN URL and hostname-resolution regression coverage
+
+SPECRI 2.19.4 disables mDNS advertisement by default, prefers private LAN IPv4 addresses from Wi-Fi/Ethernet adapters, and generates numeric-IP QR codes for the dashboard and room invitations. Automated tests cover the QR endpoint and default bootstrap behavior. Actual phone/browser network reachability still requires testing on the target Wi-Fi network.
+
+
+## SPECRI 2.19.4 networking changes
+
+- mDNS advertisement is opt-in (`SPECRI_MDNS=1`) and disabled by default.
+- Private LAN IPv4 selection excludes link-local/public addresses and prefers Wi-Fi/Ethernet over named virtual/VPN adapters where possible.
+- `/api/lan-qr.svg` generates a QR for a currently detected LAN IPv4 URL and a restricted application path (`/` or a six-character room join path).
+- `Setup-Firewall.bat` creates an optional Windows firewall rule scoped to Private profiles, `LocalSubnet`, and TCP `9393–9404`; `Remove-Firewall.bat` removes it.
+- Automated tests verify that default bootstrap does not advertise an mDNS hostname and that the QR endpoint only accepts a currently detected LAN address and an allowed path.
+- Physical phone-to-host LAN verification remains pending until run on the target devices and Wi-Fi network.
+
+
+## Role selection and participant entry (2.19.5)
+
+Automated smoke tests check that the root UI renders a role chooser before administrator login, that Administrator opens setup/sign-in, and that Participant can enter a six-character room code, display name and optional room password. Direct `/join/<code>` invitations and `/room/<code>` remembered-token routes remain direct participant paths. Physical browser interaction across desktop and mobile should still be checked on the target devices.
+
+## Mobile layout refinement (2.19.6)
+
+The responsive stylesheet now uses a compact brand header on role selection, administrator authentication, participant joining, TOTP enrollment and recovery screens. On phones, dashboard navigation is fixed to a safe-area-aware bottom bar. Meeting rooms stack the shared-screen stage, touch-friendly controls and the People/Chat/Notes panel vertically. Dialogs use scrollable bottom-sheet layouts.
+
+Manual phone validation is still required at minimum widths of 320px, 360px, 390px and 430px, in both Light and Dark themes. Verify safe-area spacing, browser address/status bars, virtual keyboard focus, no horizontal overflow, all touch targets, bottom navigation visibility, table horizontal scrolling, chat composer visibility and modal scrolling. Test at least one iOS Safari and one Android Chrome device when available.

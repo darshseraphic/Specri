@@ -1,0 +1,52 @@
+# Dependencies and package-manager artefacts
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+**/config.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+
+# Runtime data, temporary uploads and diagnostics
+/data/config.json
+/data/*.log
+/data/tmp/
+/reports/
+/PG9-Reports/
+*.log
+*.pid
+*.tmp
+*.temp
+
+# Test and build output
+coverage/
+.nyc_output/
+dist/
+build/
+.cache/
+.tmp/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Archives generated during local release preparation
+*.zip
+*.7z
+*.tar
+*.tar.gz

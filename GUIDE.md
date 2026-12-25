@@ -1,0 +1,184 @@
+# SPECRI user guide
+
+Copyright (C) 2026 darshseraphic. Licensed under GNU AGPL-3.0-only; see [`LICENSE`](LICENSE).
+
+This guide covers the current SPECRI demo. Some controls and roadmap items may change; refer to [`README.md`](README.md) for the shipped-feature list and [`ROADMAP.md`](ROADMAP.md) for planned work.
+
+## 1. Requirements
+
+- Node.js 22.21 or newer.
+- Windows 10/11 for the supplied `Start.bat` launcher.
+- A private Wi-Fi or wired LAN where participant devices can reach the host computer.
+- A current browser on desktop, tablet or mobile.
+
+## 2. Start the host
+
+### Windows
+
+1. Download or clone the repository and extract it if required.
+2. Install Node.js 22.21 or newer.
+3. Optional: copy `.env.example` to `.env` and change settings.
+4. Double-click `Start.bat`.
+5. Keep the terminal window open while the server is running.
+6. Open the local URL printed in the terminal.
+7. On first launch, use the `This computer` URL (`http://127.0.0.1:9393`, or the actual port printed by SPECRI) on the host computer. Remote LAN clients cannot claim the first administrator account or complete its authenticator enrollment. Choose an administrator username and create/confirm a password with at least eight characters. SPECRI then displays an authenticator QR code; scan it, enter a six-digit code and save the ten one-time recovery codes before continuing. On later launches, enter the username, password and current authenticator code (or an unused recovery code) to sign in. The theme button on the authentication screen cycles through Light, Dark and System.
+
+### Terminal / macOS / Linux
+
+```bash
+npm ci
+npm start
+```
+
+To stop the server, press `Ctrl+C` in the terminal that started it. Active rooms and room content are temporary and disappear when the process stops.
+
+## 3. Choose how to enter SPECRI
+
+When someone opens the main SPECRI address, the first screen asks **Who are you?** and offers two entry paths:
+
+- **Administrator** opens the host setup screen on a new installation, or the administrator sign-in screen on an established installation. Administrators create and manage sessions, participants and host settings. An already-authenticated administrator may be taken directly to the dashboard.
+- **Participant** opens the session join form. Enter the six-character session code, a display name and the room password if the host configured one. Select **Join session** to enter the room directly; the participant does not need an administrator account.
+
+SPECRI remembers the participant display name in that browser to make later joins faster. The saved name stays in that browser's local storage and is not shared with the host until the participant joins a room. Participants can change it before joining. A session code identifies the room; it is not a substitute for a room password when the host has enabled one.
+
+If the host shares a direct invitation link such as `/join/AB12CD`, opening it takes the participant straight to that room's join form with the code already filled in. The administrator login is not shown for participant invitation links.
+
+## 4. Connect devices on the LAN
+
+1. Connect the host and participant devices to the same reachable Wi-Fi or wired LAN.
+2. On the host dashboard, open the network/invite dialog or read the URLs printed by the server.
+3. On another device, scan the QR code from Dashboard → View network links, or type the **numeric Direct Wi-Fi / LAN IPv4** URL printed in the terminal, such as `http://192.168.1.20:9393`. This is the supported default method for phones. Do not use `specri.local` unless you have independently confirmed that mDNS resolution works on your device and network. If 9393 is occupied, use the actual fallback port printed in the terminal.
+4. Enter the room code or open the complete invitation link.
+5. Enter a display name and the room password if one is configured.
+
+Do not use a loopback address such as `127.0.0.1` from a second device; it always means the device making the request. If a browser produces `DNS_PROBE_FINISHED_NXDOMAIN`, check the address bar: the normal SPECRI phone path is a numeric IPv4 address or the direct-IP QR code, not a `.local` hostname. Guest Wi-Fi isolation, VLANs and firewalls can also block device-to-device traffic even when devices use the same SSID.
+
+## 5. Administrator dashboard
+
+### Overview
+
+Shows the active local sessions and current participant totals for this SPECRI server process. The count is not a discovery of every SPECRI server running on the Wi-Fi network.
+
+### Live sessions
+
+Lists the rooms currently hosted by this process. Hosts can inspect room details and open the room workspace.
+
+### Participants
+
+Shows a searchable, paginated directory of participants across the current server's rooms. The API returns bounded pages rather than downloading every row at once.
+
+### Theme control
+
+The theme button cycles through Light, Dark and System. System mode follows the operating system's appearance preference.
+
+## 6. Create and manage a room
+
+1. Select **Start a session**.
+2. Choose a classroom or team room.
+3. Enter a descriptive room name.
+4. Optionally set a room password.
+5. Create the session and share the invite link or six-character room code.
+6. Use **End session** to close the room for everyone.
+
+The current server holds rooms in memory. There is no permanent meeting archive or database in this release.
+
+## 7. Collaboration features
+
+Depending on browser permissions and network conditions, room members can use:
+
+- Temporary chat and emoji reactions.
+- Shared notes.
+- Screen markers/annotations on the shared stage.
+- Browser screen sharing and local viewing controls.
+- Microphone/camera controls for small WebRTC rooms (up to six participants).
+
+The participant list and chat UI intentionally show bounded previews. The total participant count may exceed the visible preview count.
+
+## 8. Media and HTTPS
+
+The built-in server uses HTTP by default. Browser APIs for camera, microphone and display capture generally require a secure context. `http://127.0.0.1` is treated as a secure context on the same device in supported browsers, but a remote participant visiting `http://<host-lan-ip>:9393` does not receive the loopback exception.
+
+For reliable remote-device media, configure a trusted HTTPS endpoint and install/trust the certificate on client devices. SPECRI does not currently provision certificates itself. The current WebRTC implementation has no built-in STUN/TURN configuration or SFU and is limited to six participants.
+
+## 9. Temporary data and local configuration
+
+- The administrator username, salted password hash, TOTP secret and recovery-code hashes are stored persistently in the host OS application-data directory. On Windows, the default path is `%LOCALAPPDATA%\SPECRI\data\config.json`. The TOTP secret must remain readable by the host so it can verify codes; protect the host account and the data directory.
+- Administrator sessions, room tokens, participants, chat, notes, reactions and room events live in memory.
+- Restarting or updating SPECRI clears active rooms and sessions but preserves the administrator account configuration. Credentials are configured once for the host data directory; they are not stored in a participant browser.
+- Keep `.env` and the host configuration directory private. Do not commit or share them.
+
+To reset first-run administrator setup, stop SPECRI and remove `config.json` from the persistent host data directory only when you intentionally want to discard the current administrator account, authenticator and password configuration. This re-enables first-time setup for that host data directory. This is a destructive host-operator action, not the normal forgotten-password workflow.
+
+### Delete all SPECRI data and start over
+
+SPECRI keeps different kinds of data in different places. Follow this procedure on the **computer hosting SPECRI** if you want to erase its saved administrator setup and start again.
+
+> **Warning:** This permanently removes the host administrator account configuration, including the password hash, authenticator (TOTP) secret and recovery-code hashes. You will have to create a new administrator account, enroll an authenticator again and save a new set of recovery codes. Back up the configuration directory first only if you may need to restore the existing account. Do not share that backup: it contains authentication secrets.
+
+1. **Stop SPECRI.** In the terminal window running `Start.bat` (or `npm start`), press `Ctrl+C` and wait for the process to exit.
+2. **Check for a custom data location.** Open the SPECRI installation folder and inspect `.env`. If `SPECRI_DATA_DIR` has a non-empty value, that configured directory is where the persistent `config.json` is stored. Delete that configured directory, or at minimum its `config.json`, after confirming that it belongs to SPECRI. A relative value is resolved from the SPECRI installation folder; an absolute path is used as-is. If `SPECRI_DATA_DIR` is blank or unset, use the platform's default location below.
+3. **Delete the persistent host configuration.** On Windows, press `Win+R`, enter `%LOCALAPPDATA%\SPECRI\data` and press Enter. Delete the `data` folder (or `config.json` inside it). The default file is `%LOCALAPPDATA%\SPECRI\data\config.json`. On macOS the default is `~/Library/Application Support/SPECRI/data`; on Linux it is `$XDG_DATA_HOME/specri/data`, or `~/.local/share/specri/data` when `XDG_DATA_HOME` is not set.
+4. **Remove an old migrated configuration if present.** In the SPECRI repository/installation folder, check `data/config.json`. Older versions may have stored the administrator configuration there. When the default data directory is used, SPECRI can migrate this legacy file back into the host data directory on startup. Delete or move this old `data/config.json` outside the SPECRI folder as well, otherwise the previous administrator setup may be restored. Do not delete `data/README.txt` or unrelated project files just to reset the account.
+5. **Optionally clear browser-local data.** In each browser/device where you used SPECRI, clear site data for the exact local address you visited, such as `http://127.0.0.1:9393` or `http://<host-lan-ip>:9393`. These are separate browser origins. This removes that browser's saved theme preference and cached room-participant tokens. It is not required to reset the host administrator account, and clearing browser data does not erase the host's configuration.
+6. **Start SPECRI again.** Double-click `Start.bat` (or run `npm start`). The first-run administrator setup should appear. Choose a new username and password, scan the newly generated authenticator QR code, verify a code and store the newly generated recovery codes securely.
+
+When the server stops, active rooms, participants, chat, notes, reactions, room tokens and live event streams are already cleared because they are held in memory. There is no persistent meeting-history database in this release. Deleting the host configuration does not delete the SPECRI application files, Node.js installation or browser data on other devices. If you use a custom `SPECRI_DATA_DIR`, make sure you delete the directory actually configured there rather than only the default Windows folder.
+
+## 10. Capacity expectations
+
+The configured room admission limit is an upper configuration value, not a tested capacity promise. The previous synthetic test of 1,001 control-plane clients exercised simulated joins and SSE event fan-out. It did not test 1,001 physical devices, camera streams, microphone streams or screen-share media.
+
+The current WebRTC mesh is limited to six participants. A 1,000-viewer classroom requires an SFU-based broadcast design, trusted HTTPS/WSS and realistic benchmarks on the intended server, network and client devices. See [`docs/SCALING.md`](docs/SCALING.md).
+
+## 11. Troubleshooting
+
+| Problem | Checks |
+| --- | --- |
+| A participant cannot open the page | Confirm the host IP/port, same LAN, firewall rules, client isolation and that SPECRI is still running. |
+| Port is busy | Read the port printed by SPECRI; use `PORT=0` or enable `AUTO_PORT_FALLBACK=1`. |
+| Room code is not found | Confirm the host has not ended the room or stopped the server. |
+| Microphone/camera/screen capture unavailable | Check browser permissions and use trusted HTTPS for remote devices. |
+| Media quality fails with more people | Current mesh media supports up to six participants only. |
+| Old styles/logo remain | Hard refresh with `Ctrl+Shift+R`. |
+| Server reports an error | Check the original Start.bat terminal and `SECURITY.md`; redact sensitive data before sharing logs. |
+
+For deeper network troubleshooting, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). For test commands, see [`docs/TESTING.md`](docs/TESTING.md).
+
+
+## Reset a forgotten administrator password
+
+1. On the administrator sign-in screen, choose **Forgot your password?**.
+2. Enter the administrator username.
+3. Enter the current six-digit code from your authenticator app, or one unused recovery code.
+4. Enter and confirm a new password.
+5. Sign in using the new password and a fresh authenticator code.
+
+A successful password reset revokes active administrator sessions. Each recovery code is single-use. Keep remaining recovery codes in a secure location separate from the SPECRI host. If both the authenticator and all recovery codes are unavailable, SPECRI has no built-in self-service bypass. The host operator must use a separately arranged offline recovery procedure; password-only login will remain disabled.
+
+## Authenticator setup troubleshooting
+
+- Ensure the phone's date and time are set automatically; TOTP codes change every 30 seconds.
+- If QR scanning fails, use the **Manual setup key** displayed beneath the QR code.
+- The enrollment QR is served only to the pending administrator session and is marked no-store.
+- Do not send the QR code, manual key, one-time codes or recovery codes to anyone.
+
+
+## Troubleshooting phone connection failures
+
+SPECRI does not use `specri.local` by default. Some mobile browsers and Wi-Fi/router combinations do not resolve `.local` mDNS names consistently. Android's platform resolver includes mDNS `.local` support in supported builds, but that does not guarantee every browser and network path will use it. For this reason, SPECRI uses numeric LAN IPv4 addresses and QR codes as the default phone connection method. See the [Android DNS Resolver documentation](https://source.android.com/docs/core/ota/modular-system/dns-resolver#mdns-local-resolution) and the [Javalin mDNS browser notes](https://javalin.io/tutorials/mdns).
+
+1. Make sure the phone and host computer are connected to the same non-guest Wi-Fi network.
+2. On the host dashboard, choose **View network links** and scan the QR code. The QR code contains a numeric URL such as `http://192.168.1.25:9393`, not a `.local` hostname.
+3. If the numeric URL displays a timeout or connection-refused error, run `Setup-Firewall.bat` on Windows and approve the administrator prompt. It creates a rule limited to Private firewall profiles, the local subnet, and TCP ports 9393–9404.
+4. Do not change a Public network profile to Private on an untrusted network. The firewall helper does not modify network profiles.
+5. If the host and phone are on the same SSID but cannot connect, check router/AP settings for guest Wi-Fi, AP/client isolation, wireless isolation, VLAN separation or blocked peer-to-peer traffic.
+6. On the host, run `ipconfig` and compare the adapter IP with the first SPECRI link. Use the active Wi-Fi/Ethernet adapter address, not a VPN, Docker, WSL or virtual adapter.
+7. Open `http://<host-ip>:9393/lan-check.html` on the phone after the numeric URL works.
+
+`DNS_PROBE_FINISHED_NXDOMAIN` specifically means a hostname could not be resolved. It should not occur when the URL is a numeric IPv4 address. If it still appears, check that the browser address bar contains four numeric IPv4 octets rather than `specri.local`.
+
+## Using SPECRI on a phone
+
+SPECRI adapts its entry, sign-in, participant join, dashboard and meeting screens to narrow displays. Connect the phone to the same Wi-Fi network as the host, then scan the LAN QR code or open the numeric IPv4 address printed by the host. Avoid `specri.local` unless mDNS has been confirmed on that network.
+
+On phones, the administrator dashboard navigation is in the floating bar at the bottom. Inside a meeting, use the People, Chat and Notes tabs below the shared-screen area. Rotate the phone to landscape for a wider shared-screen view. Camera, microphone and browser screen capture may require a trusted HTTPS deployment; text collaboration works over the supported local HTTP address.
