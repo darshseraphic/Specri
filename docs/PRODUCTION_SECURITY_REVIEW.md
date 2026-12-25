@@ -121,3 +121,22 @@ Before a production claim, at minimum:
 - Review date: 2026-12-25.
 - Reviewer type: Internal code-assisted review; not independent.
 - Reproduce automated checks with `npm ci`, `npm run check`, `npm test` and `npm run audit` on Node.js 22.21+ or 24 LTS.
+
+## Follow-up: v2.20.0 transport and media changes
+
+The v2.19.2 review above is a historical snapshot. The following changes were added in v2.20.0 and have code-level tests, but have **not** been independently penetration-tested:
+
+- Windows launcher now provisions a host-local CA and PFX leaf certificate, trusts the CA for the current Windows user and serves the main application over HTTPS by default.
+- A separate HTTP certificate-onboarding portal serves only the public CA certificate. Clients must compare its SHA-256 fingerprint with the host terminal before installing the root. The portal remains a plaintext LAN endpoint and is a deployment risk if exposed to an untrusted network.
+- The optional LiveKit integration signs room-scoped JWTs server-side, keeps the API secret in the untracked host `.env`, and proxies WebSocket signaling through the HTTPS origin. The included classroom token policy makes the host the only media publisher; team rooms allow up to 12 publishers.
+- The LiveKit integration has automated JWT/signaling-proxy code tests; it has not been tested against a physical LiveKit container on the user's Windows host or target phone network.
+- The frontend now retries SSE with backoff and refreshes room state on `visibilitychange`, `pageshow` and `online`. This is not a guarantee against mobile operating-system background suspension.
+
+### Remaining validation blockers
+
+1. Execute certificate install/trust on actual Android and iOS devices and verify secure-context/media APIs.
+2. Test camera, microphone and screen share on the target browsers.
+3. Test access-point isolation, VLAN routing, Wi-Fi roaming, packet loss, jitter and SSE sleep/wake behavior on the real network.
+4. Start the pinned LiveKit server image and verify browser ICE candidate selection, WSS proxying and RTP media packets on the actual Windows/Docker Desktop host.
+5. Benchmark increasing viewer counts and publish the hardware/network/media profile. There is no 1,000-participant media certification.
+6. Obtain an independent security review/penetration test before making a production-security claim.

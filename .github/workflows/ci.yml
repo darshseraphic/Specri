@@ -42,3 +42,45 @@ jobs:
 
       - name: Audit npm dependencies
         run: npm run audit
+
+  windows-local-tls:
+    name: Windows local TLS bootstrap
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Provision host-local CA and server certificate
+        shell: pwsh
+        run: |
+          $env:SPECRI_DATA_DIR = Join-Path $env:RUNNER_TEMP 'specri-tls-data'
+          $env:SPECRI_HTTPS = '1'
+          ./tools/setup-local-tls.ps1
+      - name: Start HTTPS server and verify app + certificate portal
+        shell: pwsh
+        run: |
+          $env:SPECRI_DATA_DIR = Join-Path $env:RUNNER_TEMP 'specri-tls-data'
+          $env:SPECRI_HTTPS = '1'
+          $env:PORT = '9393'
+          $env:SPECRI_BOOTSTRAP_PORT = '9394'
+          $env:NO_OPEN = '1'
+          $server = Start-Process -FilePath node -ArgumentList 'src/server.js' -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'specri-server.out.log') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'specri-server.err.log')
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              try {
+                $health = Invoke-RestMethod -Uri 'https://127.0.0.1:9393/api/health' -SkipCertificateCheck -TimeoutSec 2
+                if ($health.status -eq 'ok' -and $health.protocol -eq 'https') { $ready = $true; break }
+              } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $ready) { Get-Content (Join-Path $env:RUNNER_TEMP 'specri-server.err.log') -ErrorAction SilentlyContinue; throw 'SPECRI HTTPS listener did not become ready.' }
+            $portal = Invoke-WebRequest -Uri 'http://127.0.0.1:9394/' -UseBasicParsing -TimeoutSec 5
+            if ($portal.StatusCode -ne 200 -or $portal.Content -notmatch 'SHA-256 fingerprint') { throw 'Certificate onboarding portal did not return its fingerprint page.' }
+            $certificatePath = Join-Path $env:RUNNER_TEMP 'specri-root-ca.cer'
+            Invoke-WebRequest -Uri 'http://127.0.0.1:9394/specri-root-ca.cer' -OutFile $certificatePath -TimeoutSec 5
+            if ((Get-Item $certificatePath).Length -lt 256) { throw 'Downloaded root certificate is unexpectedly small.' }
+          } finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+          }

@@ -1,8 +1,8 @@
 {
   "name": "specri",
-  "version": "2.19.6",
+  "version": "2.20.0",
   "private": true,
-  "description": "A local-first collaboration workspace for classrooms, labs and teams.",
+  "description": "A local-first collaboration workspace with trusted LAN HTTPS and an optional self-hosted LiveKit SFU.",
   "license": "AGPL-3.0-only",
   "author": "darshseraphic",
   "homepage": "https://github.com/darshseraphic/specri#readme",
@@ -19,7 +19,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
-    "check": "node --check src/server.js && node --check public/app.js && node --check public/lan-check.js && node --check tools/load-test.js && node --check tools/check-vendor.js && node --check tests/smoke.test.js && node tools/check-vendor.js",
+    "check": "node --check src/server.js && node --check public/app.js && node --check public/lan-check.js && node --check tools/load-test.js && node --check tools/check-vendor.js && node --check tests/smoke.test.js && node tools/check-vendor.js && node --check tools/install-sfu-client.js",
     "test": "node --test --test-reporter=spec tests/smoke.test.js",
     "load-test": "node tools/load-test.js",
     "audit": "npm audit --audit-level=high"

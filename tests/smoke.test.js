@@ -7,7 +7,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -94,6 +97,8 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
       SPECRI_DATA_DIR: '',
       XDG_DATA_HOME: dataHome,
       SPECRI_MDNS: '0',
+      SPECRI_HTTPS: '0',
+      SPECRI_LIVEKIT_ENABLED: '0',
       SPECRI_SOURCE_URL: 'https://github.com/darshseraphic/specri',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -141,6 +146,8 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
   const healthPayload = await health.json();
   assert.equal(healthPayload.appName, 'SPECRI');
   assert.equal(healthPayload.hostName, 'specri.local');
+  assert.equal(healthPayload.protocol, 'http', 'test mode explicitly disables local TLS');
+  assert.equal(healthPayload.mediaMode, 'peer-to-peer-up-to-6');
   assert.ok(health.headers.get('content-security-policy'));
   assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
 
@@ -211,6 +218,8 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
   const invalidQrPath = await fetch(`${baseUrl}/api/lan-qr.svg?address=${encodeURIComponent(bootstrap.lanAddresses[0]?.address || '127.0.0.1')}&path=%2Fapi%2Fhealth`);
   assert.equal(invalidQrPath.status, 400);
   assert.equal(bootstrap.sourceUrl, 'https://github.com/darshseraphic/specri');
+  assert.equal(bootstrap.protocol, 'http');
+  assert.equal(bootstrap.secureContext, false);
 
   const unauthorized = await fetch(`${baseUrl}/api/dashboard`);
   assert.equal(unauthorized.status, 401);
@@ -279,7 +288,7 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
   let restartOutput = '';
   const restartChild = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   restartChild.stdout.setEncoding('utf8');
@@ -417,7 +426,7 @@ test('SPECRI supports TOTP-based password reset and rejects replayed authenticat
   let output = '';
   const child = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_DATA_DIR: dataDirectory },
+    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: dataDirectory },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.setEncoding('utf8');
@@ -462,6 +471,284 @@ test('SPECRI supports TOTP-based password reset and rejects replayed authenticat
   assert.equal(loginWithRecovery.status, 200, 'the new password should work with an unused recovery code');
 });
 
+
+
+test('SPECRI serves the app over HTTPS and exposes only the public CA through the onboarding portal', async (t) => {
+  try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); }
+  catch { t.skip('OpenSSL is not available in this test environment; Windows certificate provisioning is validated on Windows hosts.'); return; }
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-tls-test-'));
+  const certs = path.join(temp, 'certs');
+  const dataDirectory = path.join(temp, 'data');
+  fs.mkdirSync(certs, { recursive: true });
+  fs.mkdirSync(dataDirectory, { recursive: true });
+  const caKey = path.join(certs, 'ca.key');
+  const caPem = path.join(certs, 'ca.pem');
+  const serverKey = path.join(certs, 'server.key');
+  const serverCsr = path.join(certs, 'server.csr');
+  const serverPem = path.join(certs, 'server.pem');
+  const serverPfx = path.join(certs, 'server.pfx');
+  const rootDer = path.join(certs, 'root.cer');
+  const passwordFile = path.join(certs, 'password.txt');
+  const extensions = path.join(certs, 'server-ext.cnf');
+
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-keyout', caKey, '-out', caPem, '-subj', '/CN=SPECRI Test Root CA', '-days', '365', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], { stdio: 'ignore' });
+  execFileSync('openssl', ['req', '-newkey', 'rsa:2048', '-nodes', '-keyout', serverKey, '-out', serverCsr, '-subj', '/CN=SPECRI Test Server'], { stdio: 'ignore' });
+  fs.writeFileSync(extensions, 'subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n');
+  execFileSync('openssl', ['x509', '-req', '-in', serverCsr, '-CA', caPem, '-CAkey', caKey, '-CAcreateserial', '-out', serverPem, '-days', '120', '-extfile', extensions], { stdio: 'ignore' });
+  execFileSync('openssl', ['pkcs12', '-export', '-out', serverPfx, '-inkey', serverKey, '-in', serverPem, '-certfile', caPem, '-passout', 'pass:testpass'], { stdio: 'ignore' });
+  execFileSync('openssl', ['x509', '-in', caPem, '-outform', 'DER', '-out', rootDer], { stdio: 'ignore' });
+  fs.writeFileSync(passwordFile, 'testpass');
+
+  let output = '';
+  const child = spawn(process.execPath, [SERVER_PATH], {
+    cwd: PROJECT_ROOT,
+    env: {
+      ...process.env,
+      PORT: '0',
+      NO_OPEN: '1',
+      SPECRI_MDNS: '0',
+      SPECRI_HTTPS: '1',
+      SPECRI_BOOTSTRAP_PORT: '0',
+      SPECRI_LIVEKIT_ENABLED: '0',
+      SPECRI_TLS_PFX: serverPfx,
+      SPECRI_TLS_PASSWORD_FILE: passwordFile,
+      SPECRI_TLS_ROOT_CERT_FILE: rootDer,
+      SPECRI_DATA_DIR: dataDirectory,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await Promise.race([new Promise((resolve) => child.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 2500))]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+
+  const startedAt = Date.now();
+  let port = 0;
+  while (Date.now() - startedAt < 12000) {
+    const match = output.match(/This computer:\s+https:\/\/127\.0\.0\.1:(\d+)/);
+    if (match) {
+      port = Number(match[1]);
+      try {
+        await new Promise((resolve, reject) => {
+          const request = https.get({ hostname: '127.0.0.1', port, path: '/api/health', rejectUnauthorized: false, timeout: 1000 }, (response) => {
+            response.resume(); response.on('end', () => response.statusCode === 200 ? resolve() : reject(new Error(`TLS health returned ${response.statusCode}`)));
+          });
+          request.on('error', reject);
+          request.on('timeout', () => request.destroy(new Error('TLS health timeout')));
+        });
+        break;
+      } catch { /* wait for HTTPS listener */ }
+    }
+    if (child.exitCode !== null) throw new Error(`TLS SPECRI server exited early.\n${output}`);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  assert.ok(port > 0, `TLS SPECRI server did not start.\n${output}`);
+
+  const bootstrapMatch = output.match(/Phone certificate setup: http:\/\/[^:]+:(\d+)/);
+  assert.ok(bootstrapMatch, `Certificate portal did not start.\n${output}`);
+  const bootstrapPort = Number(bootstrapMatch[1]);
+  const health = await new Promise((resolve, reject) => {
+    https.get({ hostname: '127.0.0.1', port, path: '/api/health', rejectUnauthorized: false }, (response) => {
+      let body = ''; response.setEncoding('utf8'); response.on('data', (chunk) => { body += chunk; }); response.on('end', () => resolve(JSON.parse(body)));
+    }).on('error', reject);
+  });
+  assert.equal(health.protocol, 'https');
+
+  const portal = await new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port: bootstrapPort, path: '/' }, (response) => {
+      let body = ''; response.setEncoding('utf8'); response.on('data', (chunk) => { body += chunk; }); response.on('end', () => resolve({ status: response.statusCode, body }));
+    }).on('error', reject);
+  });
+  assert.equal(portal.status, 200);
+  assert.match(portal.body, /Download SPECRI root certificate/);
+  assert.match(portal.body, /SHA-256 fingerprint/);
+  assert.match(portal.body, new RegExp(`https://127\\.0\\.0\\.1:${port}`));
+
+  const downloadedRoot = await new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port: bootstrapPort, path: '/specri-root-ca.cer' }, (response) => {
+      const chunks = []; response.on('data', (chunk) => chunks.push(chunk)); response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks) }));
+    }).on('error', reject);
+  });
+  assert.equal(downloadedRoot.status, 200);
+  assert.deepEqual(downloadedRoot.body, fs.readFileSync(rootDer));
+});
+
+
+test('SPECRI proxies same-origin LiveKit WebSocket upgrade requests to the host-local SFU listener', async (t) => {
+  let upstreamRequest = '';
+  const upstream = net.createServer((socket) => {
+    socket.once('data', (chunk) => {
+      upstreamRequest += chunk.toString('utf8');
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = upstream.address().port;
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-livekit-proxy-'));
+  let output = '';
+  const child = spawn(process.execPath, [SERVER_PATH], {
+    cwd: PROJECT_ROOT,
+    env: {
+      ...process.env,
+      PORT: '0',
+      NO_OPEN: '1',
+      SPECRI_MDNS: '0',
+      SPECRI_HTTPS: '0',
+      SPECRI_LIVEKIT_ENABLED: '1',
+      SPECRI_LIVEKIT_API_KEY: 'proxy-test-key',
+      SPECRI_LIVEKIT_API_SECRET: 'proxy-test-secret-that-is-long-enough-to-sign-a-jwt',
+      SPECRI_LIVEKIT_HOST: '127.0.0.1',
+      SPECRI_LIVEKIT_PORT: String(upstreamPort),
+      SPECRI_DATA_DIR: dataDirectory,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  t.after(async () => {
+    upstream.close();
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await Promise.race([new Promise((resolve) => child.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 2500))]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }
+    fs.rmSync(dataDirectory, { recursive: true, force: true });
+  });
+
+  const port = await waitForServer(child, () => output);
+  const response = await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write([
+        'GET /rtc?access_token=test-token HTTP/1.1',
+        `Host: 127.0.0.1:${port}`,
+        `Origin: http://127.0.0.1:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Version: 13',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        '\r\n',
+      ].join('\r\n'));
+    });
+    let received = '';
+    const timeout = setTimeout(() => { socket.destroy(); reject(new Error(`WebSocket proxy did not answer. Received: ${received}\nUpstream: ${upstreamRequest}`)); }, 4000);
+    socket.on('data', (chunk) => {
+      received += chunk.toString('utf8');
+      if (received.includes('101 Switching Protocols')) {
+        clearTimeout(timeout);
+        socket.destroy();
+        resolve(received);
+      }
+    });
+    socket.on('error', (error) => { clearTimeout(timeout); reject(error); });
+  });
+  assert.match(response, /101 Switching Protocols/);
+  assert.match(upstreamRequest, /GET \/rtc\?access_token=test-token HTTP\/1\.1/);
+  assert.match(upstreamRequest, new RegExp(`Host: 127\\.0\\.0\\.1:${upstreamPort}`, 'i'));
+});
+
+test('SPECRI issues signed LiveKit tokens only to admitted room participants when SFU mode is enabled', async (t) => {
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-livekit-token-'));
+  let output = '';
+  const apiKey = 'specri-test-key';
+  const apiSecret = 'test-only-livekit-secret-with-more-than-32-bytes';
+  const child = spawn(process.execPath, [SERVER_PATH], {
+    cwd: PROJECT_ROOT,
+    env: {
+      ...process.env,
+      PORT: '0',
+      NO_OPEN: '1',
+      SPECRI_MDNS: '0',
+      SPECRI_HTTPS: '0',
+      SPECRI_LIVEKIT_ENABLED: '1',
+      SPECRI_LIVEKIT_API_KEY: apiKey,
+      SPECRI_LIVEKIT_API_SECRET: apiSecret,
+      SPECRI_DATA_DIR: dataDirectory,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await Promise.race([new Promise((resolve) => child.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 2500))]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }
+    fs.rmSync(dataDirectory, { recursive: true, force: true });
+  });
+
+  const port = await waitForServer(child, () => output);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const post = (route, body, headers = {}) => fetch(`${baseUrl}${route}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, ...headers },
+    body: JSON.stringify(body),
+  });
+  const setup = await post('/api/setup', { username: 'sfu-admin', password: 'test-sfu-password-123', confirm: 'test-sfu-password-123' });
+  assert.equal(setup.status, 200);
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const enrollment = await fetch(`${baseUrl}/api/totp/enrollment`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const enabled = await post('/api/totp/enable', { code: makeTotp(enrollment.secret) }, { Cookie: cookie });
+  assert.equal(enabled.status, 200);
+  const complete = await post('/api/totp/complete', {}, { Cookie: cookie });
+  assert.equal(complete.status, 200);
+  const created = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookie },
+    body: JSON.stringify({ name: 'SFU token test', type: 'classroom' }),
+  });
+  assert.equal(created.status, 201);
+  const roomInfo = await created.json();
+  const hostMedia = await fetch(`${baseUrl}/api/room/media-token`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Room-Token': roomInfo.roomToken }, body: '{}',
+  });
+  assert.equal(hostMedia.status, 200);
+  const hostMediaPayload = await hostMedia.json();
+  assert.equal(hostMediaPayload.canPublish, true, 'the classroom host is allowed to publish screen/audio/video');
+  const hostClaims = JSON.parse(Buffer.from(hostMediaPayload.token.split('.')[1], 'base64url').toString('utf8'));
+  assert.equal(hostClaims.video.canPublish, true);
+  const joined = await fetch(`${baseUrl}/api/join`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ code: roomInfo.room.code, name: 'SFU participant' }),
+  });
+  assert.equal(joined.status, 200);
+  const participant = await joined.json();
+  const tokenResponse = await fetch(`${baseUrl}/api/room/media-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Room-Token': participant.roomToken },
+    body: '{}',
+  });
+  assert.equal(tokenResponse.status, 200);
+  const media = await tokenResponse.json();
+  assert.equal(media.enabled, true);
+  assert.equal(media.mediaMode, 'livekit-sfu');
+  assert.equal(media.url, `wss://127.0.0.1:${port}`);
+  const [encodedHeader, encodedPayload, encodedSignature] = media.token.split('.');
+  const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+  const expected = crypto.createHmac('sha256', apiSecret).update(`${encodedHeader}.${encodedPayload}`).digest('base64url');
+  assert.equal(encodedSignature, expected, 'the media token must be signed with the host-only LiveKit secret');
+  assert.equal(payload.iss, apiKey);
+  assert.equal(payload.sub, participant.participantId);
+  assert.equal(payload.video.roomJoin, true);
+  assert.equal(payload.video.room, `specri-${roomInfo.room.id}`);
+  assert.equal(payload.video.canPublish, false, 'a classroom participant is subscribed as a viewer, not an automatic publisher');
+  assert.equal(media.canPublish, false);
+  assert.ok(payload.exp > Math.floor(Date.now() / 1000));
+});
+
 test('SPECRI migrates a legacy in-project admin password into the persistent host data directory', async (t) => {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-migration-project-'));
   const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-migration-data-home-'));
@@ -487,7 +774,7 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
   let output = '';
   const child = spawn(process.execPath, [path.join(projectSrc, 'server.js')], {
     cwd: temporaryRoot,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.setEncoding('utf8');
@@ -536,6 +823,8 @@ test('SPECRI handles SIGTERM and exits cleanly', async (t) => {
       NO_OPEN: '1',
       SPECRI_DATA_DIR: dataDirectory,
       SPECRI_MDNS: '0',
+      SPECRI_HTTPS: '0',
+      SPECRI_LIVEKIT_ENABLED: '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -107,3 +107,11 @@ If a secret is committed, treat it as compromised: revoke or rotate it. Removing
 Maintainer: [@darshseraphic](https://github.com/darshseraphic) · [darsh.seraphic@gmail.com](mailto:darsh.seraphic@gmail.com).
 
 For security vulnerabilities, do not open a public issue. Follow [`SECURITY.md`](SECURITY.md).
+
+## Testing transport and media changes
+
+- Run the standard checks with Node.js 22.21+ or 24 LTS: `npm ci`, `npm run check`, `npm test`, `npm run audit`.
+- Do not commit `.env`, host data, certificates, private keys, password files, LiveKit server config, generated SDK bundles or test participant exports.
+- Changes to local HTTPS provisioning must be exercised by the Windows `windows-local-tls` CI job and then checked on supported client devices using [`docs/REAL_DEVICE_LAN_TESTING.md`](docs/REAL_DEVICE_LAN_TESTING.md).
+- Changes to the optional LiveKit integration must include token/grant tests and signaling-proxy tests. End-to-end media changes also require running the self-hosted SFU and recording the host/network/media profile; synthetic tests are not a media-capacity benchmark.
+- Keep optional third-party SDK versions pinned in `tools/livekit-sdk/package.json`. Run the installer dependency audit before deployment.

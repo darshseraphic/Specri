@@ -20,15 +20,13 @@ This guide covers the current SPECRI demo. Some controls and roadmap items may c
 3. Optional: copy `.env.example` to `.env` and change settings.
 4. Double-click `Start.bat`.
 5. Keep the terminal window open while the server is running.
-6. Open the local URL printed in the terminal.
-7. On first launch, use the `This computer` URL (`http://127.0.0.1:9393`, or the actual port printed by SPECRI) on the host computer. Remote LAN clients cannot claim the first administrator account or complete its authenticator enrollment. Choose an administrator username and create/confirm a password with at least eight characters. SPECRI then displays an authenticator QR code; scan it, enter a six-digit code and save the ten one-time recovery codes before continuing. On later launches, enter the username, password and current authenticator code (or an unused recovery code) to sign in. The theme button on the authentication screen cycles through Light, Dark and System.
+6. Open the HTTPS `This computer` URL printed in the terminal (normally `https://127.0.0.1:9393`). The launcher also prints the phone certificate-onboarding URL (normally `http://<HOST-LAN-IP>:9394`).
+7. For each remote phone/tablet, open the onboarding portal on the same trusted Wi-Fi, download `SPECRI-LAN-Root-CA.cer`, compare the SHA-256 fingerprint with the host terminal, install it as a trusted CA certificate in device settings, then reopen the browser and use the HTTPS LAN URL. On iOS, enable full trust under Settings → General → About → Certificate Trust Settings. On Android, install it under Security / Encryption & credentials → CA certificate; labels vary by manufacturer.
+8. On first launch, use the `This computer` loopback URL on the host computer. Remote LAN clients cannot claim the first administrator account or complete its authenticator enrollment. Choose an administrator username and create/confirm a password with at least eight characters. SPECRI then displays an authenticator QR code; scan it, enter a six-digit code and save the ten one-time recovery codes before continuing. On later launches, enter the username, password and current authenticator code (or an unused recovery code) to sign in. The theme button on the authentication screen cycles through Light, Dark and System.
 
-### Terminal / macOS / Linux
+### Manual start / macOS / Linux
 
-```bash
-npm ci
-npm start
-```
+Run `npm ci` first. The supplied automatic certificate provisioner is Windows-specific. On macOS/Linux, configure `SPECRI_TLS_PFX`, `SPECRI_TLS_PASSWORD_FILE` and `SPECRI_TLS_ROOT_CERT_FILE` with a trusted certificate containing SANs for every LAN IP/hostname before running `npm start`. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Set `SPECRI_HTTPS=0` only for isolated development/test use; remote browser media will not work over ordinary LAN HTTP.
 
 To stop the server, press `Ctrl+C` in the terminal that started it. Active rooms and room content are temporary and disappear when the process stops.
 
@@ -46,12 +44,12 @@ If the host shares a direct invitation link such as `/join/AB12CD`, opening it t
 ## 4. Connect devices on the LAN
 
 1. Connect the host and participant devices to the same reachable Wi-Fi or wired LAN.
-2. On the host dashboard, open the network/invite dialog or read the URLs printed by the server.
-3. On another device, scan the QR code from Dashboard → View network links, or type the **numeric Direct Wi-Fi / LAN IPv4** URL printed in the terminal, such as `http://192.168.1.20:9393`. This is the supported default method for phones. Do not use `specri.local` unless you have independently confirmed that mDNS resolution works on your device and network. If 9393 is occupied, use the actual fallback port printed in the terminal.
-4. Enter the room code or open the complete invitation link.
-5. Enter a display name and the room password if one is configured.
+2. On the phone, scan the **certificate setup QR** from Dashboard → View network links, or open the setup URL printed by the host, e.g. `http://192.168.1.20:9394`.
+3. Download the SPECRI root certificate, compare its SHA-256 fingerprint with the value printed in the host terminal, install it in the device's trusted CA store, then reopen the browser.
+4. Scan the **secure SPECRI QR** or use the numeric HTTPS LAN address, e.g. `https://192.168.1.20:9393`. Do not use `specri.local` unless mDNS has been independently verified.
+5. Enter the room code or open the complete invitation link. Enter your display name and room password if configured.
 
-Do not use a loopback address such as `127.0.0.1` from a second device; it always means the device making the request. If a browser produces `DNS_PROBE_FINISHED_NXDOMAIN`, check the address bar: the normal SPECRI phone path is a numeric IPv4 address or the direct-IP QR code, not a `.local` hostname. Guest Wi-Fi isolation, VLANs and firewalls can also block device-to-device traffic even when devices use the same SSID.
+Do not use a loopback address such as `127.0.0.1` from a second device; it refers to the device making the request. `DNS_PROBE_FINISHED_NXDOMAIN` means a hostname was used and not resolved. A certificate warning means the root CA is not trusted or the URL is not covered by the leaf certificate. A timeout/refused error points to firewall, wrong port or Wi-Fi/AP client isolation. A trusted HTTPS origin is required for camera, microphone and screen capture on remote devices.
 
 ## 5. Administrator dashboard
 
@@ -92,13 +90,19 @@ Depending on browser permissions and network conditions, room members can use:
 - Browser screen sharing and local viewing controls.
 - Microphone/camera controls for small WebRTC rooms (up to six participants).
 
-The participant list and chat UI intentionally show bounded previews. The total participant count may exceed the visible preview count.
+The participant list and chat UI intentionally show bounded previews. The total participant count may exceed the visible preview count. Mobile browsers may suspend SSE while a tab is backgrounded; SPECRI refreshes state and reconnects when the page becomes visible or the device returns online, but test this behavior on target phones.
 
-## 8. Media and HTTPS
+## 8. Media, HTTPS and the optional SFU
 
-The built-in server uses HTTP by default. Browser APIs for camera, microphone and display capture generally require a secure context. `http://127.0.0.1` is treated as a secure context on the same device in supported browsers, but a remote participant visiting `http://<host-lan-ip>:9393` does not receive the loopback exception.
+On Windows, `Start.bat` provisions local HTTPS automatically. The host browser trusts the generated CA. Each phone/tablet must install the public root certificate from the onboarding portal and compare its SHA-256 fingerprint with the host terminal first. The onboarding portal is HTTP-only because the phone cannot trust the host certificate before installing it; never use the portal on guest or untrusted Wi-Fi and do not skip fingerprint verification. Non-Windows deployments must provide their own trusted TLS certificate as described in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
-For reliable remote-device media, configure a trusted HTTPS endpoint and install/trust the certificate on client devices. SPECRI does not currently provision certificates itself. The current WebRTC implementation has no built-in STUN/TURN configuration or SFU and is limited to six participants.
+Without the optional SFU, WebRTC peer-to-peer media is limited to six participants. To enable the self-hosted LiveKit SFU on Windows, install Docker Desktop 4.34+ and enable host networking, then run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-livekit-sfu.ps1
+```
+
+This downloads the LiveKit browser SDK and server image once, creates a local random API key/secret in `.env` and `deploy/livekit-server.yaml`, copies the SDK into `public/vendor/`, and starts LiveKit locally. Restart SPECRI. The runtime does not use a hosted SFU or CDN. Run `Setup-Firewall.bat` as Administrator to allow only Private-profile LocalSubnet access to the configured media ports. LiveKit supports the SFU data path, but no 1,000-viewer capacity claim is made until the target hardware and network are benchmarked. The local deployment does not include TURN; restrictive or routed networks may need further configuration.
 
 ## 9. Temporary data and local configuration
 
@@ -119,7 +123,7 @@ SPECRI keeps different kinds of data in different places. Follow this procedure 
 2. **Check for a custom data location.** Open the SPECRI installation folder and inspect `.env`. If `SPECRI_DATA_DIR` has a non-empty value, that configured directory is where the persistent `config.json` is stored. Delete that configured directory, or at minimum its `config.json`, after confirming that it belongs to SPECRI. A relative value is resolved from the SPECRI installation folder; an absolute path is used as-is. If `SPECRI_DATA_DIR` is blank or unset, use the platform's default location below.
 3. **Delete the persistent host configuration.** On Windows, press `Win+R`, enter `%LOCALAPPDATA%\SPECRI\data` and press Enter. Delete the `data` folder (or `config.json` inside it). The default file is `%LOCALAPPDATA%\SPECRI\data\config.json`. On macOS the default is `~/Library/Application Support/SPECRI/data`; on Linux it is `$XDG_DATA_HOME/specri/data`, or `~/.local/share/specri/data` when `XDG_DATA_HOME` is not set.
 4. **Remove an old migrated configuration if present.** In the SPECRI repository/installation folder, check `data/config.json`. Older versions may have stored the administrator configuration there. When the default data directory is used, SPECRI can migrate this legacy file back into the host data directory on startup. Delete or move this old `data/config.json` outside the SPECRI folder as well, otherwise the previous administrator setup may be restored. Do not delete `data/README.txt` or unrelated project files just to reset the account.
-5. **Optionally clear browser-local data.** In each browser/device where you used SPECRI, clear site data for the exact local address you visited, such as `http://127.0.0.1:9393` or `http://<host-lan-ip>:9393`. These are separate browser origins. This removes that browser's saved theme preference and cached room-participant tokens. It is not required to reset the host administrator account, and clearing browser data does not erase the host's configuration.
+5. **Optionally clear browser-local data.** In each browser/device where you used SPECRI, clear site data for the exact local address you visited, such as `https://127.0.0.1:9393` or `https://<host-lan-ip>:9393`. These are separate browser origins. This removes that browser's saved theme preference and cached room-participant tokens. It is not required to reset the host administrator account, and clearing browser data does not erase the host's configuration.
 6. **Start SPECRI again.** Double-click `Start.bat` (or run `npm start`). The first-run administrator setup should appear. Choose a new username and password, scan the newly generated authenticator QR code, verify a code and store the newly generated recovery codes securely.
 
 When the server stops, active rooms, participants, chat, notes, reactions, room tokens and live event streams are already cleared because they are held in memory. There is no persistent meeting-history database in this release. Deleting the host configuration does not delete the SPECRI application files, Node.js installation or browser data on other devices. If you use a custom `SPECRI_DATA_DIR`, make sure you delete the directory actually configured there rather than only the default Windows folder.
@@ -168,12 +172,12 @@ A successful password reset revokes active administrator sessions. Each recovery
 SPECRI does not use `specri.local` by default. Some mobile browsers and Wi-Fi/router combinations do not resolve `.local` mDNS names consistently. Android's platform resolver includes mDNS `.local` support in supported builds, but that does not guarantee every browser and network path will use it. For this reason, SPECRI uses numeric LAN IPv4 addresses and QR codes as the default phone connection method. See the [Android DNS Resolver documentation](https://source.android.com/docs/core/ota/modular-system/dns-resolver#mdns-local-resolution) and the [Javalin mDNS browser notes](https://javalin.io/tutorials/mdns).
 
 1. Make sure the phone and host computer are connected to the same non-guest Wi-Fi network.
-2. On the host dashboard, choose **View network links** and scan the QR code. The QR code contains a numeric URL such as `http://192.168.1.25:9393`, not a `.local` hostname.
+2. On the host dashboard, choose **View network links** and scan the QR code. The secure QR contains a numeric HTTPS URL such as `https://192.168.1.25:9393`; use the separate certificate setup QR first if the device has not trusted the host CA.
 3. If the numeric URL displays a timeout or connection-refused error, run `Setup-Firewall.bat` on Windows and approve the administrator prompt. It creates a rule limited to Private firewall profiles, the local subnet, and TCP ports 9393–9404.
 4. Do not change a Public network profile to Private on an untrusted network. The firewall helper does not modify network profiles.
 5. If the host and phone are on the same SSID but cannot connect, check router/AP settings for guest Wi-Fi, AP/client isolation, wireless isolation, VLAN separation or blocked peer-to-peer traffic.
 6. On the host, run `ipconfig` and compare the adapter IP with the first SPECRI link. Use the active Wi-Fi/Ethernet adapter address, not a VPN, Docker, WSL or virtual adapter.
-7. Open `http://<host-ip>:9393/lan-check.html` on the phone after the numeric URL works.
+7. Open `https://<host-ip>:9393/lan-check.html` on the phone after the certificate is trusted and the secure app URL works.
 
 `DNS_PROBE_FINISHED_NXDOMAIN` specifically means a hostname could not be resolved. It should not occur when the URL is a numeric IPv4 address. If it still appears, check that the browser address bar contains four numeric IPv4 octets rather than `specri.local`.
 
@@ -181,4 +185,4 @@ SPECRI does not use `specri.local` by default. Some mobile browsers and Wi-Fi/ro
 
 SPECRI adapts its entry, sign-in, participant join, dashboard and meeting screens to narrow displays. Connect the phone to the same Wi-Fi network as the host, then scan the LAN QR code or open the numeric IPv4 address printed by the host. Avoid `specri.local` unless mDNS has been confirmed on that network.
 
-On phones, the administrator dashboard navigation is in the floating bar at the bottom. Inside a meeting, use the People, Chat and Notes tabs below the shared-screen area. Rotate the phone to landscape for a wider shared-screen view. Camera, microphone and browser screen capture may require a trusted HTTPS deployment; text collaboration works over the supported local HTTP address.
+On phones, the administrator dashboard navigation is in the floating bar at the bottom. Inside a meeting, use the People, Chat and Notes tabs below the shared-screen area. Rotate the phone to landscape for a wider shared-screen view. Camera, microphone and browser screen capture require the trusted HTTPS address. The separate HTTP onboarding portal serves only the public host certificate and installation instructions.

@@ -48,6 +48,11 @@ let eventAbortController = null;
 let notesTimer = null;
 let lastSignalId = 0;
 let peerConnections = new Map();
+let livekitRoom = null;
+let livekitConnecting = false;
+let livekitMode = false;
+let livekitCanPublish = true;
+let livekitSdkPromise = null;
 let localAudioStream = null;
 let localCameraStream = null;
 let screenStream = null;
@@ -685,6 +690,7 @@ function getLanConnectionOptions(addresses = [], hostUrl = '') {
   const options = (Array.isArray(addresses) ? addresses : []).filter((item) => item?.url && item?.address).map((item, index) => ({
     url: item.url,
     address: item.address,
+    bootstrapUrl: item.bootstrapUrl || '',
     label: `Direct LAN IPv4${item.interface ? ` · ${item.interface}` : ''}${item.virtualFallback ? ' · virtual adapter' : ''}${index === 0 ? ' · recommended' : ''}`,
   }));
   // mDNS is an opt-in convenience only. The default phone path is always a
@@ -700,8 +706,10 @@ function showNetworkLinks(addresses = [], hostUrl = '') {
   const activePort = location.port || (location.protocol === 'https:' ? '443' : '80');
   const primary = options.find((option) => option.address);
   const qrUrl = primary ? `/api/lan-qr.svg?address=${encodeURIComponent(primary.address)}&path=%2F` : '';
+  const setupQrUrl = primary && primary.bootstrapUrl ? `/api/lan-bootstrap-qr.svg?address=${encodeURIComponent(primary.address)}` : '';
   const noAddress = '<div class="auth-note">SPECRI did not detect a private LAN IPv4 address. On Windows, run <code>ipconfig</code> and check the active Wi-Fi adapter. Then restart SPECRI.</div>';
-  backdrop.innerHTML = `<section class="modal lan-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><span class="eyebrow">Same network access</span><h3>Connect a phone or laptop.</h3><p>Use the numeric Wi-Fi/LAN address or scan the QR code. Do not type <code>specri.local</code> on phones.</p></div><button class="close-button" id="network-close">${svg('close')}</button></div><div class="link-card"><div class="pill"><i class="dot dot-live"></i> SPECRI listening on TCP port ${escapeHtml(activePort)}</div>${primary ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${qrUrl}" alt="QR code for the direct SPECRI LAN address"><div><strong>Scan to open SPECRI</strong><p>Connect the phone to the same Wi-Fi first, then scan this code with its camera.</p><code>${escapeHtml(primary.url)}</code><button class="btn btn-primary btn-sm" data-copy-url="${escapeHtml(primary.url)}">Copy primary address</button></div></div>` : noAddress}<div class="link-list">${options.map((option) => `<div class="link-row"><div><span class="muted" style="display:block;font-size:9px;margin-bottom:4px">${escapeHtml(option.label)}</span><code>${escapeHtml(option.url)}</code></div><button data-copy-url="${escapeHtml(option.url)}">Copy</button></div>`).join('')}</div><div class="auth-note"><strong>Important:</strong> Use an address beginning with numbers, such as <code>http://192.168.1.25:${escapeHtml(activePort)}</code>. If that numeric address gives a timeout or refuses the connection, run <code>Setup-Firewall.bat</code> on the host and check that the Wi-Fi is not a guest/client-isolated network. A DNS/NXDOMAIN error means a hostname was opened instead of the numeric address.</div></div></section>`;
+  const secureSetup = primary?.bootstrapUrl ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${setupQrUrl}" alt="QR code for secure certificate setup"><div><strong>Step 1 · Trust this host on your device</strong><p>Scan this first-time setup QR, download the SPECRI root certificate and install it on the phone. Compare the SHA-256 fingerprint shown on the portal with the fingerprint printed in the host terminal.</p><code>${escapeHtml(primary.bootstrapUrl)}</code><button class="btn btn-sm" data-copy-url="${escapeHtml(primary.bootstrapUrl)}">Copy certificate setup link</button></div></div>` : '';
+  backdrop.innerHTML = `<section class="modal lan-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><span class="eyebrow">Same network access</span><h3>Connect a phone or laptop.</h3><p>Use the numeric Wi-Fi/LAN address or scan the QR codes. The secure HTTPS address requires the SPECRI root certificate to be trusted once on each mobile device.</p></div><button class="close-button" id="network-close">${svg('close')}</button></div><div class="link-card"><div class="pill"><i class="dot dot-live"></i> SPECRI listening securely on TCP port ${escapeHtml(activePort)}</div>${secureSetup}${primary ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${qrUrl}" alt="QR code for the secure SPECRI LAN address"><div><strong>Step 2 · Open secure SPECRI</strong><p>After installing the host certificate and reopening the browser, scan this code to open SPECRI over HTTPS.</p><code>${escapeHtml(primary.url)}</code><button class="btn btn-primary btn-sm" data-copy-url="${escapeHtml(primary.url)}">Copy secure address</button></div></div>` : noAddress}<div class="link-list">${options.map((option) => `<div class="link-row"><div><span class="muted" style="display:block;font-size:9px;margin-bottom:4px">${escapeHtml(option.label)}</span><code>${escapeHtml(option.url)}</code></div><button data-copy-url="${escapeHtml(option.url)}">Copy</button></div>`).join('')}</div><div class="auth-note"><strong>Network troubleshooting:</strong> if the numeric HTTPS address times out, run <code>Setup-Firewall.bat</code> on the host and check for guest Wi-Fi or AP/client isolation. A certificate warning means the root CA has not been installed/trusted or the address is not covered by its certificate. A DNS/NXDOMAIN error means a hostname was opened instead of the numeric address.</div></div></section>`;
   document.body.appendChild(backdrop);
   $('#network-close', backdrop).addEventListener('click', () => backdrop.remove());
   backdrop.addEventListener('click', (event) => { if (event.target === backdrop) backdrop.remove(); });
@@ -797,7 +805,13 @@ function renderRoom(state, code) {
   bindRoomEvents(room, self);
   updateStageMediaNotice();
   startRoomLoops(room.code);
-  syncPeers(state.participants);
+  initializeRoomMedia(state).catch((error) => {
+    console.error('Room media initialization failed', error);
+    livekitConnecting = false;
+    showToast(error.message || 'Could not initialize room media.', 'error');
+    updateStageMediaNotice();
+    if ((state.participantTotal ?? state.participants.length) <= 6) syncPeers(state.participants);
+  });
 }
 
 function renderParticipants(participants) {
@@ -934,14 +948,21 @@ async function showRoomInvite(room) {
   const primary = options.find((option) => option.address);
   const primaryJoinUrl = primary ? `${primary.url}/join/${room.code}` : '';
   const qrUrl = primary ? `/api/lan-qr.svg?address=${encodeURIComponent(primary.address)}&path=${encodeURIComponent(`/join/${room.code}`)}` : '';
+  const setupQrUrl = primary?.bootstrapUrl ? `/api/lan-bootstrap-qr.svg?address=${encodeURIComponent(primary.address)}` : '';
+  const certificatePanel = primary?.bootstrapUrl ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${setupQrUrl}" alt="QR code for SPECRI certificate setup"><div><strong>First · Trust this SPECRI host</strong><p>New devices must first install the SPECRI root certificate from this setup page and verify its SHA-256 fingerprint against the host terminal.</p><code>${escapeHtml(primary.bootstrapUrl)}</code><button class="btn btn-sm" data-copy-invite="${escapeHtml(primary.bootstrapUrl)}">Copy certificate setup link</button></div></div>` : '';
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `<section class="modal lan-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><span class="eyebrow">Invite participants</span><h3>Bring them into the room.</h3><p>Scan the QR code or share the numeric LAN link. Participants must be on the same Wi-Fi.</p></div><button class="close-button" id="invite-close">${svg('close')}</button></div><div class="link-card"><div class="join-code-box"><span>SESSION CODE</span><strong>${escapeHtml(room.code)}</strong></div>${primary ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${qrUrl}" alt="QR code to join this SPECRI session"><div><strong>Scan to join this session</strong><p>Open your phone camera and scan this QR code while connected to the same Wi-Fi.</p><code>${escapeHtml(primaryJoinUrl)}</code><button class="btn btn-primary btn-sm" data-copy-invite="${escapeHtml(primaryJoinUrl)}">Copy join link</button></div></div>` : '<div class="auth-note">No private LAN IPv4 address was detected. Check the host Wi-Fi adapter and restart SPECRI.</div>'}<div class="link-list">${options.map((option) => { const joinUrl = `${option.url}/join/${room.code}`; return `<div class="link-row"><div><span class="muted" style="display:block;font-size:9px;margin-bottom:4px">${escapeHtml(option.label)}</span><code>${escapeHtml(joinUrl)}</code></div><button data-copy-invite="${escapeHtml(joinUrl)}">Copy</button></div>`; }).join('')}</div><div class="auth-note">Use numeric IPv4 URLs for phones. Avoid <code>specri.local</code> unless you have confirmed that your phone and router resolve mDNS. If numeric IP access times out, check the host firewall and Wi-Fi client isolation.</div></div></section>`;
+  backdrop.innerHTML = `<section class="modal lan-modal" role="dialog" aria-modal="true"><div class="modal-head"><div><span class="eyebrow">Invite participants</span><h3>Bring them into the room.</h3><p>Participants must join the same reachable Wi-Fi. On a new device, complete certificate trust first, then join the session.</p></div><button class="close-button" id="invite-close">${svg('close')}</button></div><div class="link-card"><div class="join-code-box"><span>SESSION CODE</span><strong>${escapeHtml(room.code)}</strong></div>${certificatePanel}${primary ? `<div class="lan-qr-panel"><img class="lan-qr-code" src="${qrUrl}" alt="QR code to join this SPECRI session"><div><strong>Next · Join this session</strong><p>After trusting the SPECRI certificate, scan this QR code with the phone camera to open the room join form.</p><code>${escapeHtml(primaryJoinUrl)}</code><button class="btn btn-primary btn-sm" data-copy-invite="${escapeHtml(primaryJoinUrl)}">Copy join link</button>${primary.bootstrapUrl ? `<button class="btn btn-sm" data-copy-instructions="${escapeHtml(primary.bootstrapUrl)}|${escapeHtml(primaryJoinUrl)}">Copy setup + join instructions</button>` : ''}</div></div>` : '<div class="auth-note">No private LAN IPv4 address was detected. Check the host Wi-Fi adapter and restart SPECRI.</div>'}<div class="link-list">${options.map((option) => { const joinUrl = `${option.url}/join/${room.code}`; return `<div class="link-row"><div><span class="muted" style="display:block;font-size:9px;margin-bottom:4px">${escapeHtml(option.label)}</span><code>${escapeHtml(joinUrl)}</code></div><button data-copy-invite="${escapeHtml(joinUrl)}">Copy</button></div>`; }).join('')}</div><div class="auth-note">Use numeric HTTPS IPv4 URLs for phones. Avoid <code>specri.local</code> unless you have confirmed mDNS resolution. If the numeric address times out, check the host firewall, AP/client isolation and VLAN policy. If the browser shows a certificate warning, install the root certificate and verify its fingerprint first.</div></div></section>`;
   document.body.appendChild(backdrop);
   $('#invite-close', backdrop).addEventListener('click', () => backdrop.remove());
   backdrop.addEventListener('click', (event) => { if (event.target === backdrop) backdrop.remove(); });
   $$('[data-copy-invite]', backdrop).forEach((button) => button.addEventListener('click', async () => {
     await copyText(button.dataset.copyInvite);
+    button.textContent = 'Copied';
+  }));
+  $$('[data-copy-instructions]', backdrop).forEach((button) => button.addEventListener('click', async () => {
+    const [setupUrl, joinUrl] = button.dataset.copyInstructions.split('|');
+    await copyText(`SPECRI setup (install and verify the host certificate first): ${setupUrl}\nThen join this session: ${joinUrl}`);
     button.textContent = 'Copied';
   }));
 }
@@ -959,96 +980,220 @@ function updateStageMediaNotice() {
   const notice = $('#media-notice');
   if (!notice) return;
   const secure = window.isSecureContext;
-  if (secure && navigator.mediaDevices?.getUserMedia) {
-    notice.innerHTML = `${svg('lock')} <span>Small rooms (up to 6 people) use peer-to-peer media in this demo. Large rooms use the scalable chat/presence event layer; connect a Specri SFU (LiveKit) before enabling 1000-person audio, video or screen broadcasts.</span>`;
+  if (!secure || !navigator.mediaDevices?.getUserMedia) {
+    notice.innerHTML = `${svg('lock')} <span>This page is not a trusted secure context. Open the HTTPS SPECRI address and install the host certificate on this device before using camera, microphone or screen sharing.</span>`;
+  } else if (livekitMode) {
+    const publishNote = livekitCanPublish ? 'This participant can publish media.' : 'Classroom participants are viewers; only the host can publish media. Team rooms allow up to 12 publishers.';
+    notice.innerHTML = `${svg('lock')} <span>Connected to the self-hosted LiveKit SFU. Media stays on the local network. ${publishNote} Capacity still depends on host hardware, wired network, Wi-Fi access points and stream quality; large-room capacity must be benchmarked on the target setup.</span>`;
   } else {
-    notice.innerHTML = `${svg('lock')} <span>Text chat, presence and shared notes work over the LAN. Browser media also needs a trusted HTTPS origin. For 1000-person media broadcasts, Specri must use an SFU rather than direct peer connections.</span>`;
+    notice.innerHTML = `${svg('lock')} <span>Secure media is available. This room is using peer-to-peer media for up to 6 participants. Install the optional self-hosted LiveKit SFU to use a server-forwarded media plane for larger rooms.</span>`;
   }
 }
 
+function loadLiveKitSdk() {
+  if (window.LivekitClient) return Promise.resolve(window.LivekitClient);
+  if (livekitSdkPromise) return livekitSdkPromise;
+  livekitSdkPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/livekit-client.umd.min.js';
+    script.async = true;
+    script.onload = () => window.LivekitClient ? resolve(window.LivekitClient) : reject(new Error('The LiveKit browser SDK did not expose its expected API. Re-run the SFU installer.'));
+    script.onerror = () => reject(new Error('The local LiveKit browser SDK is missing. Run tools/install-livekit-sfu.ps1 on the SPECRI host.'));
+    document.head.appendChild(script);
+  });
+  return livekitSdkPromise;
+}
+
+async function initializeRoomMedia(state) {
+  livekitConnecting = true;
+  let config;
+  try { config = await api('/api/room/media-token', { method: 'POST', body: '{}' }); }
+  catch (error) { livekitConnecting = false; throw error; }
+  if (!config.enabled) {
+    livekitConnecting = false;
+    livekitMode = false;
+    updateStageMediaNotice();
+    syncPeers(state.participants);
+    return;
+  }
+  livekitConnecting = true;
+  livekitCanPublish = Boolean(config.canPublish);
+  updateStageMediaNotice();
+  const LK = await loadLiveKitSdk();
+  const room = new LK.Room({ adaptiveStream: true, dynacast: true, stopLocalTrackOnUnpublish: false });
+  room.on(LK.RoomEvent.TrackSubscribed, (track, publication, participant) => {
+    const element = track.attach();
+    const isHostPeer = Boolean(currentRoom?.participants?.find((person) => String(person.id) === String(participant.identity))?.isHost);
+    const isHostScreen = isHostPeer && publication.source === LK.Track.Source.ScreenShare;
+    element.autoplay = true;
+    element.playsInline = true;
+    element.dataset.livekitTrackSid = publication.trackSid || track.sid || '';
+    element.dataset.peerId = String(participant.identity);
+    if (track.kind === 'audio') {
+      element.className = 'remote-audio';
+      element.style.position = 'absolute';
+      element.style.width = '1px';
+      element.style.height = '1px';
+      element.style.opacity = '0';
+    } else {
+      element.className = isHostScreen ? 'stage-video' : 'remote-tile';
+      if (!isHostScreen) {
+        element.style.position = 'absolute';
+        element.style.width = '150px';
+        element.style.height = '92px';
+        element.style.right = `${12 + $('#remote-media-root').querySelectorAll('.remote-tile').length * 160}px`;
+        element.style.bottom = '55px';
+        element.style.objectFit = 'cover';
+        element.style.zIndex = '2';
+      }
+    }
+    $('#remote-media-root')?.appendChild(element);
+    element.play?.().catch(() => {});
+    if (isHostScreen && track.kind === 'video') {
+      $('#stage-empty')?.style.setProperty('display', 'none');
+      $('#stage-footer')?.style.setProperty('display', 'flex');
+      if ($('#stage-caption-text')) $('#stage-caption-text').textContent = 'LIVE MEDIA FROM HOST';
+    }
+  });
+  room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
+    for (const element of track.detach()) element.remove();
+    if (!$('#remote-media-root')?.querySelector('video')) clearLocalPreviewIfNeeded();
+  });
+  room.on(LK.RoomEvent.ParticipantDisconnected, (participant) => {
+    $$(`[data-peer-id="${CSS.escape(String(participant.identity))}"]`).forEach((element) => element.remove());
+  });
+  room.on(LK.RoomEvent.Disconnected, () => {
+    if (livekitRoom === room && currentRoom) showToast('The local SFU connection was interrupted. Reconnect to restore media.', 'error');
+  });
+  room.on(LK.RoomEvent.AudioPlaybackStatusChanged, () => {
+    const notice = $('#media-notice');
+    if (!notice) return;
+    let enableButton = $('#enable-audio-playback');
+    if (!room.canPlaybackAudio && !enableButton) {
+      notice.insertAdjacentHTML('beforeend', '<button type="button" class="btn btn-sm" id="enable-audio-playback">Enable audio playback</button>');
+      enableButton = $('#enable-audio-playback');
+      enableButton?.addEventListener('click', async () => {
+        try { await room.startAudio(); enableButton.remove(); }
+        catch { showToast('Tap the page and try enabling audio again.', 'error'); }
+      });
+    } else if (room.canPlaybackAudio && enableButton) enableButton.remove();
+  });
+  await room.connect(config.url, config.token);
+  livekitRoom = room;
+  livekitMode = true;
+  livekitConnecting = false;
+  ['#screen-toggle', '#mic-toggle', '#camera-toggle'].forEach((selector) => {
+    const control = $(selector);
+    if (control) { control.disabled = !livekitCanPublish; control.title = livekitCanPublish ? '' : 'Only the host can publish media in a classroom; team rooms allow up to 12 publishers.'; }
+  });
+  updateStageMediaNotice();
+}
+
+async function publishLiveKitTrack(track, source, name) {
+  if (!livekitRoom || !window.LivekitClient) return false;
+  await livekitRoom.localParticipant.publishTrack(track, { source, name });
+  return true;
+}
+async function unpublishLiveKitTrack(track) {
+  if (!livekitRoom || !track) return;
+  await livekitRoom.localParticipant.unpublishTrack(track);
+}
+
 async function toggleScreenShare() {
-  if ((currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1) > 6) return showToast('Large-room screen broadcasting needs the Specri SFU service. This demo keeps media disabled above 6 people until an SFU is configured.', 'error');
+  if (livekitMode && !livekitCanPublish) return showToast('Only the host can share media in a classroom room. Team rooms allow publishing for up to 12 participants.', 'error');
+  const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
+  if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (screenStream) {
-    screenStream.getTracks().forEach((track) => track.stop());
+    const oldStream = screenStream;
+    const oldTrack = oldStream.getVideoTracks()[0];
     screenStream = null;
-    await setLocalTrack('video', cameraTrack);
+    if (livekitMode) await unpublishLiveKitTrack(oldTrack);
+    oldStream.getTracks().forEach((track) => track.stop());
+    if (!livekitMode) await setLocalTrack('video', cameraTrack);
     $('#screen-toggle')?.classList.remove('active');
     $('#screen-toggle').innerHTML = `${svg('screen')}<span>Share screen</span>`;
     if (cameraTrack) showLocalPreview(localCameraStream, 'Camera preview');
     else clearLocalPreviewIfNeeded();
-    showToast('Screen sharing stopped.');
     return;
   }
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    showToast('Screen sharing is unavailable on this page. Open SPECRI on this computer or use a trusted HTTPS address.', 'error');
+    showToast('Screen sharing is unavailable here. Open SPECRI over its trusted HTTPS address on a supported browser.', 'error');
     return;
   }
   try {
-    screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
+    screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 }, displaySurface: 'monitor' }, audio: false });
     const track = screenStream.getVideoTracks()[0];
     if (!track) throw new Error('No screen video track was returned.');
     track.contentHint = 'detail';
     track.addEventListener('ended', async () => {
       if (screenStream) {
+        if (livekitMode) await unpublishLiveKitTrack(track);
         screenStream = null;
-        await setLocalTrack('video', cameraTrack);
+        if (!livekitMode) await setLocalTrack('video', cameraTrack);
         $('#screen-toggle')?.classList.remove('active');
         if ($('#screen-toggle')) $('#screen-toggle').innerHTML = `${svg('screen')}<span>Share screen</span>`;
         if (cameraTrack) showLocalPreview(localCameraStream, 'Camera preview'); else clearLocalPreviewIfNeeded();
       }
     });
-    await setLocalTrack('video', track);
+    if (livekitMode) await publishLiveKitTrack(track, window.LivekitClient.Track.Source.ScreenShare, 'screen-share');
+    else await setLocalTrack('video', track);
     showLocalPreview(screenStream, 'Your screen · Live');
     $('#screen-toggle')?.classList.add('active');
     $('#screen-toggle').innerHTML = `${svg('screen')}<span>Stop sharing</span>`;
     if ($('#stage-subtitle')) $('#stage-subtitle').textContent = 'Your screen is being shared with this room.';
-    showToast('Your screen is now being shared with the room.');
   } catch (error) {
+    screenStream = null;
     if (error.name !== 'NotAllowedError') showToast(error.message || 'Could not start screen sharing.', 'error');
   }
 }
 
 async function toggleMic() {
-  if ((currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1) > 6) return showToast('Large-room audio needs the Specri SFU service. This demo keeps media disabled above 6 people until an SFU is configured.', 'error');
+  if (livekitMode && !livekitCanPublish) return showToast('Only the host can publish media in a classroom room.', 'error');
+  const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
+  if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (micTrack) {
+    if (livekitMode) await unpublishLiveKitTrack(micTrack);
     micTrack.stop();
     micTrack = null;
     localAudioStream = null;
-    await setLocalTrack('audio', null);
+    if (!livekitMode) await setLocalTrack('audio', null);
     $('#mic-toggle').classList.remove('active');
     $('#mic-toggle').innerHTML = `${svg('mic')}<span>Mic off</span>`;
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia) return showToast('Microphone access needs a trusted HTTPS address on this device.', 'error');
+  if (!navigator.mediaDevices?.getUserMedia) return showToast('Microphone access needs the trusted SPECRI HTTPS address on this device.', 'error');
   try {
     localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     micTrack = localAudioStream.getAudioTracks()[0];
-    await setLocalTrack('audio', micTrack);
+    if (livekitMode) await publishLiveKitTrack(micTrack, window.LivekitClient.Track.Source.Microphone, 'microphone');
+    else await setLocalTrack('audio', micTrack);
     $('#mic-toggle').classList.add('active');
     $('#mic-toggle').innerHTML = `${svg('mic')}<span>Mic on</span>`;
   } catch (error) { showToast(error.message || 'Microphone access was denied.', 'error'); }
 }
 
 async function toggleCamera() {
-  if ((currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1) > 6) return showToast('Large-room video needs the Specri SFU service. This demo keeps media disabled above 6 people until an SFU is configured.', 'error');
+  if (livekitMode && !livekitCanPublish) return showToast('Only the host can publish media in a classroom room.', 'error');
+  const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
+  if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (cameraTrack) {
+    if (livekitMode) await unpublishLiveKitTrack(cameraTrack);
     cameraTrack.stop();
     cameraTrack = null;
     localCameraStream = null;
-    if (!screenStream) await setLocalTrack('video', null);
+    if (!livekitMode && !screenStream) await setLocalTrack('video', null);
     $('#camera-toggle').classList.remove('active');
     $('#camera-toggle').innerHTML = `${svg('camera')}<span>Camera off</span>`;
     if (!screenStream) clearLocalPreviewIfNeeded();
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia) return showToast('Camera access needs a trusted HTTPS address on this device.', 'error');
+  if (!navigator.mediaDevices?.getUserMedia) return showToast('Camera access needs the trusted SPECRI HTTPS address on this device.', 'error');
   try {
     localCameraStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
     cameraTrack = localCameraStream.getVideoTracks()[0];
-    if (!screenStream) {
-      await setLocalTrack('video', cameraTrack);
-      showLocalPreview(localCameraStream, 'Your camera');
-    }
+    if (livekitMode) await publishLiveKitTrack(cameraTrack, window.LivekitClient.Track.Source.Camera, 'camera');
+    else if (!screenStream) await setLocalTrack('video', cameraTrack);
+    if (!screenStream) showLocalPreview(localCameraStream, 'Your camera');
     $('#camera-toggle').classList.add('active');
     $('#camera-toggle').innerHTML = `${svg('camera')}<span>Camera on</span>`;
   } catch (error) { showToast(error.message || 'Camera access was denied.', 'error'); }
@@ -1108,6 +1253,7 @@ function requestPeerNegotiation(peerId) {
 }
 
 async function syncPeers(participants) {
+  if (livekitMode || livekitConnecting) return;
   if (!currentRoom?.self || !window.RTCPeerConnection) return;
   const total = currentRoom.participantTotal ?? participants.length;
   if (total > 6) {
@@ -1306,7 +1452,12 @@ function handleRealtimeEvent(type, payload) {
 
 async function streamRoomEvents(signal) {
   const decoder = new TextDecoder();
+  let retryDelay = 1200;
   while (roomToken && !signal.aborted) {
+    if (document.visibilityState === 'hidden') {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      continue;
+    }
     try {
       const response = await fetch('/api/room/events', {
         method: 'GET',
@@ -1319,6 +1470,7 @@ async function streamRoomEvents(signal) {
         try { message = (await response.json()).error || message; } catch { /* ignore */ }
         throw new Error(message);
       }
+      retryDelay = 1200;
       const reader = response.body.getReader();
       let buffer = '';
       while (!signal.aborted) {
@@ -1348,7 +1500,8 @@ async function streamRoomEvents(signal) {
         break;
       }
       console.warn('Realtime stream disconnected; retrying.', error);
-      await new Promise((resolve) => setTimeout(resolve, 1800));
+      await new Promise((resolve) => setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(15000, Math.round(retryDelay * 1.8));
     }
   }
 }
@@ -1375,10 +1528,19 @@ function cleanupRoomLoops() {
   clearTimeout(notesTimer);
   eventAbortController?.abort();
   eventAbortController = null;
+  if (livekitRoom) { try { livekitRoom.disconnect(); } catch { /* already disconnected */ } }
+  livekitRoom = null;
+  livekitMode = false;
+  livekitCanPublish = true;
+  livekitConnecting = false;
   dashboardRefreshTimer = null;
   pollTimer = null;
   signalTimer = null;
   notesTimer = null;
+  ['#screen-toggle', '#mic-toggle', '#camera-toggle'].forEach((selector) => {
+    const control = $(selector);
+    if (control) { control.disabled = false; control.title = ''; }
+  });
   for (const peer of peerConnections.values()) {
     try { peer.pc.close(); } catch { /* noop */ }
   }
@@ -1409,6 +1571,25 @@ async function copyText(value) {
   input.remove();
   if (!ok) throw new Error('Could not copy the link.');
 }
+
+let roomResumeInProgress = false;
+async function resumeRoomTransport() {
+  if (!roomToken || !currentRoom || roomResumeInProgress || document.visibilityState === 'hidden') return;
+  roomResumeInProgress = true;
+  try {
+    await refreshRoomState();
+    if (eventAbortController) eventAbortController.abort();
+    eventAbortController = new AbortController();
+    streamRoomEvents(eventAbortController.signal);
+  } finally {
+    roomResumeInProgress = false;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resumeRoomTransport();
+});
+window.addEventListener('pageshow', () => resumeRoomTransport());
+window.addEventListener('online', () => resumeRoomTransport());
 
 window.addEventListener('popstate', () => {
   const path = location.pathname;

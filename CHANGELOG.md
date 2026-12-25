@@ -1,3 +1,27 @@
+# Changelog
+
+## [2.20.0] - 2026-12-26
+
+### Added
+- Added Windows local HTTPS provisioning through `tools/setup-local-tls.ps1`. The launcher creates/reuses a host-local CA, installs trust for the host user, refreshes a LAN leaf certificate with current IP SANs, and stores the PFX under persistent host data.
+- Added a restricted HTTP certificate-onboarding portal (default TCP 9394) that serves only the public root certificate and instructions. The portal displays a SHA-256 fingerprint that must be checked against the host terminal before a client trusts the CA.
+- Added a two-stage LAN QR flow: first open the certificate setup portal, then open the secure numeric HTTPS application/join URL.
+- Added optional self-hosted LiveKit SFU integration: server-side room JWT minting, WSS signaling proxy through SPECRI HTTPS, Docker Compose configuration, one-time browser SDK vendor installer and scoped local media firewall rules.
+- Added automated test coverage for LiveKit token signature, room grant and identity scoping.
+
+### Changed
+- Windows `Start.bat` now prepares HTTPS before starting the app; plain HTTP remains an explicit development/test override only.
+- Updated the default media description: peer-to-peer mesh remains limited to six participants unless the optional LiveKit SFU is installed and running. No 1,000-viewer capacity claim is made.
+- Improved mobile SSE recovery with exponential reconnect backoff and state reconciliation on `visibilitychange`, `pageshow` and network `online` events.
+- Expanded deployment, security, architecture, scaling, testing and real-device LAN documentation.
+
+### Limitations
+- Remote devices must manually install/trust the host root CA. Device menus/browser trust policy vary; physical Android/iOS tests remain pending.
+- The certificate portal is HTTP-only for initial trust bootstrap and must be restricted to a trusted private LAN. Verify the fingerprint before installation.
+- The optional LiveKit SFU integration has token-signing tests but has not undergone end-to-end physical-device media testing or capacity benchmarking. TURN is not configured in the local-LAN profile.
+- A LiveKit room must fit on one SFU node. The Node control plane remains single-process and in-memory; Redis/PostgreSQL distribution is not included.
+
+
 ## [2.19.5] - 2026-12-25
 
 ### Added
@@ -23,7 +47,6 @@
 - Updated launcher, network-link dialogs, troubleshooting documentation and mobile connection guidance.
 - This does not prove physical-device reachability. If numeric IP access still fails, investigate firewall, guest/client isolation, VLAN routing and the actual selected adapter.
 
-# Changelog
 
 ## [2.19.3] - 2026-12-25
 

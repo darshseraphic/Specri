@@ -25,19 +25,31 @@ if ($privateProfiles.Count -eq 0) {
 }
 
 Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName 'SPECRI LiveKit Media (Private Networks)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule `
     -DisplayName $ruleName `
     -Description 'Allows SPECRI TCP access from the local subnet only, on Private firewall profiles.' `
     -Direction Inbound `
     -Action Allow `
     -Protocol TCP `
-    -LocalPort '9393-9404' `
+    -LocalPort '9393-9405,7881' `
     -RemoteAddress LocalSubnet `
     -Profile Private `
     -EdgeTraversalPolicy Block | Out-Null
 
 Write-Host ''
 Write-Host 'SPECRI firewall rule installed.' -ForegroundColor Green
-Write-Host 'Scope: Private firewall profiles, TCP ports 9393–9404, remote LocalSubnet only.'
+New-NetFirewallRule `
+    -DisplayName 'SPECRI LiveKit Media (Private Networks)' `
+    -Description 'Allows optional local LiveKit SFU UDP media from the local subnet only.' `
+    -Direction Inbound `
+    -Action Allow `
+    -Protocol UDP `
+    -LocalPort '50000-60000' `
+    -RemoteAddress LocalSubnet `
+    -Profile Private `
+    -EdgeTraversalPolicy Block | Out-Null
+
+Write-Host 'Scope: Private firewall profiles, TCP ports 9393–9404 and 7881; UDP ports 50000–60000; remote LocalSubnet only.'
 Write-Host 'The rule does not open SPECRI to Public networks or the internet.'
 Write-Host 'If your .env uses a custom PORT outside 9393–9404, adjust the rule accordingly.'

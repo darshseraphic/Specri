@@ -6,15 +6,17 @@
 // It does NOT test browser rendering or audio/video/SFU throughput.
 
 const http = require('node:http');
+const https = require('node:https');
 
-const base = new URL(process.env.SPECRI_URL || 'http://127.0.0.1:9393');
+const base = new URL(process.env.SPECRI_URL || 'https://127.0.0.1:9393');
+const transport = base.protocol === 'https:' ? https : http;
 const adminUsername = process.env.SPECRI_ADMIN_USERNAME;
 const adminPassword = process.env.SPECRI_ADMIN_PASSWORD;
 const adminTotpSecret = process.env.SPECRI_ADMIN_TOTP_SECRET;
 const clientCount = Math.max(1, Math.min(2000, Number(process.env.SPECRI_TEST_USERS || 1000)));
 const batchSize = Math.max(1, Math.min(250, Number(process.env.SPECRI_TEST_BATCH || 100)));
 const timeoutMs = Math.max(3000, Number(process.env.SPECRI_TEST_TIMEOUT_MS || 15000));
-const agent = new http.Agent({ keepAlive: true, maxSockets: Infinity });
+const agent = new transport.Agent({ keepAlive: true, maxSockets: Infinity });
 
 if (!adminUsername || !adminPassword || !adminTotpSecret) {
   console.error('Set SPECRI_ADMIN_USERNAME, SPECRI_ADMIN_PASSWORD and SPECRI_ADMIN_TOTP_SECRET before running this test.');
@@ -71,7 +73,7 @@ function openEventStream(roomToken) {
   let buffer = '';
   const openedPromise = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject; });
   const chatPromise = new Promise((resolve, reject) => { resolveChat = resolve; rejectChat = reject; });
-  const request = http.get(new URL('/api/room/events', base), {
+  const request = transport.get(new URL('/api/room/events', base), {
     agent,
     headers: { 'x-room-token': roomToken, accept: 'text/event-stream' },
   }, (response) => {

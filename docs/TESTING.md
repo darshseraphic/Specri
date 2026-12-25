@@ -36,7 +36,9 @@ On supported browsers, test at least one desktop and one mobile viewport:
 11. Leave/end the room and confirm temporary room content is cleared.
 12. Test password recovery from a disposable host using a TOTP code, then test an unused recovery code and verify that it cannot be reused.
 
-For camera, microphone and display capture, use a trusted HTTPS origin on remote devices and explicitly grant browser permissions.
+For camera, microphone and display capture, use the Windows local HTTPS origin after installing and fingerprint-verifying the SPECRI root CA on each remote device. Use the certificate onboarding portal only on a trusted LAN. On non-Windows deployments provide a trusted certificate manually.
+
+The automated suite includes a signed-LiveKit-token test using a test API secret. It does not start a LiveKit container or exercise actual WebRTC forwarding. Run `tools/install-livekit-sfu.ps1` and use the physical media test plan for that validation.
 
 ## Real LAN checks
 
@@ -46,7 +48,7 @@ A same-machine loopback test does not validate Wi-Fi. Open `/lan-check.html` fro
 
 The existing `tools/load-test.js` simulates participant joins and SSE chat fan-out. It can exercise many control-plane clients on a single test host, but it does not use real browsers or media streams.
 
-The load test signs in through the normal username/password/TOTP flow. Run it only against a disposable test instance and a temporary test data directory. On Windows PowerShell, after enrolling a test TOTP authenticator, you can load the secret from the test host configuration file (never copy it into Git):
+The load test signs in through the normal username/password/TOTP flow. It supports HTTPS; set `NODE_EXTRA_CA_CERTS` to the host `root-ca.pem` file before starting Node so the client trusts the local CA. Run it only against a disposable test instance and a temporary test data directory. On Windows PowerShell, after enrolling a test TOTP authenticator, you can load the secret from the test host configuration file (never copy it into Git):
 
 ```powershell
 $configPath = Join-Path $env:LOCALAPPDATA 'SPECRI\data\config.json'
@@ -56,9 +58,10 @@ $env:SPECRI_ADMIN_USERNAME = $config.adminUsername
 $env:SPECRI_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
 $env:SPECRI_ADMIN_TOTP_SECRET = $config.totpSecret
 $env:SPECRI_TEST_USERS = '1000'
-$env:SPECRI_URL = 'http://127.0.0.1:9393'
+$env:SPECRI_URL = 'https://127.0.0.1:9393'
+$env:NODE_EXTRA_CA_CERTS = Join-Path $env:LOCALAPPDATA 'SPECRI\data\certs\root-ca.pem'
 node .\tools\load-test.js
-Remove-Item Env:SPECRI_ADMIN_USERNAME, Env:SPECRI_ADMIN_PASSWORD, Env:SPECRI_ADMIN_TOTP_SECRET, Env:SPECRI_TEST_USERS, Env:SPECRI_URL -ErrorAction SilentlyContinue
+Remove-Item Env:SPECRI_ADMIN_USERNAME, Env:SPECRI_ADMIN_PASSWORD, Env:SPECRI_ADMIN_TOTP_SECRET, Env:SPECRI_TEST_USERS, Env:SPECRI_URL, Env:NODE_EXTRA_CA_CERTS -ErrorAction SilentlyContinue
 ```
 
 If you have just used the authenticator code to sign in, wait for the next 30-second TOTP period before running the script because SPECRI rejects replayed time-step codes.
@@ -68,6 +71,10 @@ Use a temporary data directory and a dedicated port. Do not run the tool against
 The v2.19.2 validation run joined 1,000 synthetic participants (1,001 total including the host), opened 1,001 SSE streams and delivered the test chat event to all 1,001 streams. It ran on Node.js 22.16.0 inside a Linux container with the SPECRI process and synthetic clients on the same test host. This runtime is below the declared Node.js 22.21+ minimum. The result is repeatable control-plane evidence for that test environment, not a capacity guarantee; it does not test 1,001 physical devices, Wi-Fi clients, independent host hardware, browser rendering or media tracks.
 
 A synthetic result such as 1,001 SSE clients is not evidence of 1,001 concurrent media users, Wi-Fi clients or classroom screens. A real 1,000-viewer media benchmark requires an SFU, physical/network load, representative devices and end-to-end quality metrics. See [`SCALING.md`](SCALING.md). The physical-device test kit and instructions are in [`REAL_DEVICE_LAN_TESTING.md`](REAL_DEVICE_LAN_TESTING.md).
+
+## Real device and media evidence
+
+See [`REAL_DEVICE_LAN_TESTING.md`](REAL_DEVICE_LAN_TESTING.md). Its checklist is intentionally marked pending until Android/iOS devices are tested on the actual target Wi-Fi. Synthetic streams and local TLS integration tests cannot verify AP isolation, mobile OS sleep/wake behavior, camera permissions, Wi-Fi jitter or physical media throughput.
 
 ## CI
 
@@ -104,3 +111,10 @@ Automated smoke tests check that the root UI renders a role chooser before admin
 The responsive stylesheet now uses a compact brand header on role selection, administrator authentication, participant joining, TOTP enrollment and recovery screens. On phones, dashboard navigation is fixed to a safe-area-aware bottom bar. Meeting rooms stack the shared-screen stage, touch-friendly controls and the People/Chat/Notes panel vertically. Dialogs use scrollable bottom-sheet layouts.
 
 Manual phone validation is still required at minimum widths of 320px, 360px, 390px and 430px, in both Light and Dark themes. Verify safe-area spacing, browser address/status bars, virtual keyboard focus, no horizontal overflow, all touch targets, bottom navigation visibility, table horizontal scrolling, chat composer visibility and modal scrolling. Test at least one iOS Safari and one Android Chrome device when available.
+
+## v2.20 transport and media additions
+
+- Windows `Start.bat` runs a PowerShell local-CA/leaf-certificate provisioner and serves the main app over HTTPS by default.
+- A minimal HTTP certificate portal (default TCP 9394) serves the public CA certificate only; the SHA-256 fingerprint must be compared against the host terminal before installing the CA on a client.
+- Optional self-hosted LiveKit setup is available through `tools/install-livekit-sfu.ps1`; tests verify backend JWT signing but do not start the SFU or prove media capacity.
+- The frontend reconnects SSE and refreshes room state when mobile tabs resume or network connectivity returns. Physical mobile validation remains pending.

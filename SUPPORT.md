@@ -42,3 +42,17 @@ SPECRI is currently maintained on a best-effort basis. There is no service-level
 - If the password is forgotten, use **Forgot your password?** and provide a current TOTP code or an unused recovery code.
 - Recovery codes are single-use and are displayed only once. If the authenticator and every recovery code are lost, there is no built-in self-service reset; contact the host operator for the separately arranged offline recovery process.
 - Never include authenticator secrets, OTP codes, recovery codes, cookies or the host `config.json` in a support request.
+
+## LAN / HTTPS connection troubleshooting
+
+Use the numeric LAN IPv4 address printed by the host; do not depend on `specri.local` DNS. If a phone has not used this SPECRI host before, open the HTTP certificate portal (normally TCP 9394), compare the root certificate's SHA-256 fingerprint with the host terminal, install/trust the root CA in device settings, and then open the HTTPS app address (normally TCP 9393). See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+- `DNS_PROBE_FINISHED_NXDOMAIN`: use the numeric LAN IPv4 address rather than a hostname.
+- Certificate/privacy warning: check the CA installation and full-trust settings; make sure the IP is part of the server certificate SAN.
+- Timeout: check Windows Private-profile firewall rules, same-subnet routing, guest Wi-Fi and AP/client isolation.
+- Page loads but camera/microphone controls fail: confirm the page is HTTPS and `window.isSecureContext` is `true`, then check browser permissions and device support.
+- No media in a room with more than six participants: peer-to-peer fallback is intentionally limited to six; install and start the optional LiveKit SFU.
+- LiveKit cannot connect: verify Docker Desktop host networking, `specri-livekit` container health, TCP 7881 and UDP 50000–60000 reachability, and that the local SDK bundle is installed.
+- Phone updates stop after sleep: return to SPECRI; it refreshes room state and reconnects SSE on resume. Uninterrupted mobile background delivery is not guaranteed.
+
+When requesting help, include SPECRI version, host OS/Node version, client device and browser versions, exact URL scheme/host/port (redact sensitive details), Wi-Fi/AP topology and redacted logs. Never share passwords, TOTP secrets, recovery codes, `.env`, TLS PFX files, CA private keys or LiveKit API secrets.

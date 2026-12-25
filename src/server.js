@@ -13,6 +13,8 @@
 'use strict';
 
 const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
 const dgram = require('node:dgram');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -41,6 +43,17 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const LEGACY_CONFIG_FILE = path.join(ROOT, 'data', 'config.json');
 // Hostname discovery is opt-in: mobile browsers/networks do not consistently resolve .local.
 const MDNS_ENABLED = process.env.SPECRI_MDNS === '1';
+const HTTPS_ENABLED = process.env.SPECRI_HTTPS !== '0';
+const TLS_DIR = path.join(DATA_DIR, 'certs');
+const TLS_PFX_FILE = path.resolve(process.env.SPECRI_TLS_PFX || path.join(TLS_DIR, 'server.pfx'));
+const TLS_PASSWORD_FILE = path.resolve(process.env.SPECRI_TLS_PASSWORD_FILE || path.join(TLS_DIR, 'server-password.txt'));
+const TLS_ROOT_CERT_FILE = path.resolve(process.env.SPECRI_TLS_ROOT_CERT_FILE || path.join(TLS_DIR, 'root-ca.cer'));
+const LIVEKIT_ENABLED = process.env.SPECRI_LIVEKIT_ENABLED === '1';
+const LIVEKIT_HOST = process.env.SPECRI_LIVEKIT_HOST || '127.0.0.1';
+const LIVEKIT_PORT = Number(process.env.SPECRI_LIVEKIT_PORT || 7880);
+const LIVEKIT_API_KEY = process.env.SPECRI_LIVEKIT_API_KEY || '';
+const LIVEKIT_API_SECRET = process.env.SPECRI_LIVEKIT_API_SECRET || '';
+let BOOTSTRAP_PORT = null;
 const MDNS_HOST_LABEL = normalizeMdnsHost(process.env.SPECRI_MDNS_HOST || 'specri');
 const MDNS_HOSTNAME = `${MDNS_HOST_LABEL}.local`;
 const MDNS_GROUP = '224.0.0.251';
@@ -545,7 +558,8 @@ function getLanAddresses() {
   return candidates.map((entry, index) => ({
     interface: entry.interface,
     address: entry.address,
-    url: `http://${entry.address}:${PORT}`,
+    url: `${HTTPS_ENABLED ? 'https' : 'http'}://${entry.address}:${PORT}`,
+    bootstrapUrl: HTTPS_ENABLED ? `http://${entry.address}:${BOOTSTRAP_PORT || (PORT + 1)}` : '',
     preferred: index === 0,
     virtualFallback: entry.virtual,
   }));
@@ -742,11 +756,123 @@ function cleanRoom(room) {
   }
 }
 
+function base64Url(value) {
+  return Buffer.from(value).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function createLiveKitToken({ apiKey, apiSecret, roomName, identity, displayName, metadata, canPublish = true }) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64Url(JSON.stringify({
+    iss: apiKey,
+    sub: identity,
+    nbf: now - 5,
+    iat: now,
+    exp: now + 12 * 60 * 60,
+    name: displayName,
+    metadata: JSON.stringify(metadata || {}),
+    video: { roomJoin: true, room: roomName, canPublish, canSubscribe: true, canPublishData: true },
+  }));
+  const signingInput = `${header}.${payload}`;
+  const signature = crypto.createHmac('sha256', apiSecret).update(signingInput).digest();
+  return `${signingInput}.${base64Url(signature)}`;
+}
+
+function getTlsFingerprint() {
+  try {
+    const certificate = new crypto.X509Certificate(fs.readFileSync(TLS_ROOT_CERT_FILE));
+    return certificate.fingerprint256;
+  } catch { return ''; }
+}
+
+function escapeHtmlServer(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+}
+
+function startCertificateBootstrapServer() {
+  if (!HTTPS_ENABLED) return;
+  const fingerprint = getTlsFingerprint();
+  const rootCertificate = fs.readFileSync(TLS_ROOT_CERT_FILE);
+  const appHost = (req) => String(req.headers.host || '').split(':')[0].replace(/[^a-zA-Z0-9.:-]/g, '');
+  const bootstrap = http.createServer((req, res) => {
+    const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (!remote.startsWith('127.') && remote !== '::1' && !isPrivateLanIPv4(remote)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('SPECRI certificate setup is available only to devices on a private local network.');
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      return res.end();
+    }
+    if (req.url?.split('?')[0] === '/specri-root-ca.cer') {
+      res.writeHead(200, {
+        'Content-Type': 'application/pkix-cert',
+        'Content-Length': rootCertificate.length,
+        'Content-Disposition': 'attachment; filename="SPECRI-LAN-Root-CA.cer"',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      return req.method === 'HEAD' ? res.end() : res.end(rootCertificate);
+    }
+    if (req.url?.split('?')[0] !== '/' && req.url?.split('?')[0] !== '/index.html') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Not found.');
+    }
+    let host = appHost(req);
+    const knownHosts = new Set([...getLanAddresses().map((entry) => entry.address), 'localhost', '127.0.0.1', 'specri.local', String(os.hostname() || '').toLowerCase()]);
+    if (!knownHosts.has(String(host).toLowerCase())) host = '';
+    const secureUrl = host ? `https://${host}:${PORT}/` : `https://<SPECRI-LAN-IP>:${PORT}/`;
+    const qr = host ? createQrSvg(secureUrl) : '';
+    const safeFingerprint = escapeHtmlServer(fingerprint || 'Fingerprint unavailable');
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>SPECRI secure device setup</title><style>body{font:16px/1.55 system-ui,sans-serif;max-width:720px;margin:32px auto;padding:0 20px;color:#171717;background:#f6f6f7}main{background:#fff;border:1px solid #ddd;border-radius:18px;padding:26px;box-shadow:0 12px 36px #0000000d}h1{font-size:28px;line-height:1.15}a.button{display:inline-block;background:#111;color:#fff;padding:12px 16px;border-radius:9px;text-decoration:none;font-weight:650}code{overflow-wrap:anywhere;background:#f0f0f0;padding:3px 6px;border-radius:5px}.fingerprint{font-size:13px;word-break:break-all;background:#f4f4f4;padding:12px;border-radius:9px}li{margin:8px 0}.qr{width:190px;height:190px;display:block;background:white;padding:8px;border:1px solid #ddd;border-radius:12px}</style></head><body><main><h1>Secure this device for SPECRI</h1><p>Camera, microphone and screen-sharing APIs require a secure browser context. Install this SPECRI host certificate on each phone or laptop once, then open the HTTPS address.</p><p><a class="button" href="/specri-root-ca.cer">Download SPECRI root certificate</a></p><h2>Verify the certificate</h2><p>Before installing it, compare this SHA-256 fingerprint with the one printed in the SPECRI host terminal.</p><div class="fingerprint">${safeFingerprint}</div><h2>Install it on this device</h2><ol><li><b>Android:</b> open the downloaded <code>.cer</code> file or go to Settings → Security/Privacy → Encryption & credentials → Install a certificate → CA certificate. Menu names vary by manufacturer. Reopen the browser after installation.</li><li><b>iPhone/iPad:</b> open the downloaded certificate to install its profile, then go to Settings → General → About → Certificate Trust Settings and enable full trust for the SPECRI root certificate.</li><li><b>Windows/macOS:</b> import the certificate into the Trusted Root Certification Authorities / System keychain for the current user.</li></ol><p><b>Important:</b> this certificate grants the SPECRI host local trust on this device. Install it only after checking the fingerprint with the host owner. Never share the host's CA private key; SPECRI does not provide it here.</p><h2>Then open SPECRI securely</h2><p><code>${escapeHtmlServer(secureUrl)}</code></p>${qr ? `<img class="qr" alt="QR code for the secure SPECRI address" src="data:image/svg+xml;base64,${Buffer.from(qr).toString('base64')}">` : ''}<p>Keep this device connected to the same trusted Wi-Fi network as the SPECRI host.</p></main></body></html>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
+    return req.method === 'HEAD' ? res.end() : res.end(html);
+  });
+  const desiredPort = Number(process.env.SPECRI_BOOTSTRAP_PORT || (PORT + 1));
+  let candidate = desiredPort;
+  const tryListen = () => {
+    bootstrap.once('error', (error) => {
+      if (error.code === 'EADDRINUSE' && candidate < 65535 && candidate - desiredPort < 12) {
+        candidate += 1;
+        return tryListen();
+      }
+      console.error(`[tls] Could not start the HTTP certificate setup portal: ${error.message}`);
+    });
+    bootstrap.listen(candidate, HOST, () => {
+      BOOTSTRAP_PORT = bootstrap.address().port;
+      console.log(`  Phone certificate setup: http://${getLanAddresses()[0]?.address || 'HOST-IP'}:${BOOTSTRAP_PORT}/`);
+    });
+  };
+  tryListen();
+  return bootstrap;
+}
+
+function attachLiveKitWebSocketProxy(targetServer) {
+  targetServer.on('upgrade', (req, clientSocket, head) => {
+    if (!LIVEKIT_ENABLED || !req.url || !req.url.startsWith('/rtc') || req.method !== 'GET' || (req.headers.origin && !requestOriginAllowed(req))) {
+      clientSocket.destroy();
+      return;
+    }
+    const upstream = net.connect({ host: LIVEKIT_HOST, port: LIVEKIT_PORT });
+    upstream.once('connect', () => {
+      const headers = { ...req.headers, host: `${LIVEKIT_HOST}:${LIVEKIT_PORT}` };
+      const headerText = Object.entries(headers).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`).join('\r\n');
+      upstream.write(`${req.method} ${req.url} HTTP/${req.httpVersion}\r\n${headerText}\r\n\r\n`);
+      if (head?.length) upstream.write(head);
+      clientSocket.pipe(upstream).pipe(clientSocket);
+    });
+    upstream.on('error', () => clientSocket.destroy());
+    clientSocket.on('error', () => upstream.destroy());
+    clientSocket.on('close', () => upstream.destroy());
+  });
+}
+
 async function handleApi(req, res, url) {
   const method = req.method || 'GET';
   const route = url.pathname;
 
-  if (method === 'GET' && route === '/api/lan-qr.svg') {
+  if (method === 'GET' && (route === '/api/lan-qr.svg' || route === '/api/lan-bootstrap-qr.svg')) {
     const address = String(url.searchParams.get('address') || '');
     const targetPath = String(url.searchParams.get('path') || '/');
     const available = getLanAddresses().some((entry) => entry.address === address);
@@ -754,7 +880,9 @@ async function handleApi(req, res, url) {
     if (targetPath !== '/' && !/^\/join\/[A-Z0-9]{6}$/.test(targetPath)) {
       return fail(res, 400, 'The QR code path is not a valid SPECRI join link.');
     }
-    const targetUrl = `http://${address}:${PORT}${targetPath}`;
+    const targetUrl = route === '/api/lan-bootstrap-qr.svg'
+      ? `http://${address}:${BOOTSTRAP_PORT || (PORT + 1)}/`
+      : `${HTTPS_ENABLED ? 'https' : 'http'}://${address}:${PORT}${targetPath}`;
     const svg = createQrSvg(targetUrl).replace('Authenticator enrollment QR code', 'SPECRI local network link');
     res.writeHead(200, {
       'Content-Type': 'image/svg+xml; charset=utf-8',
@@ -766,7 +894,7 @@ async function handleApi(req, res, url) {
   }
 
   if (method === 'GET' && route === '/api/health') {
-    return sendJson(res, 200, { appName: 'SPECRI', status: 'ok', hostName: MDNS_HOSTNAME, port: PORT });
+    return sendJson(res, 200, { appName: 'SPECRI', status: 'ok', hostName: MDNS_HOSTNAME, port: PORT, protocol: HTTPS_ENABLED ? 'https' : 'http', mediaMode: LIVEKIT_ENABLED ? 'livekit-sfu-configured' : 'peer-to-peer-up-to-6' });
   }
 
   if (method === 'GET' && route === '/api/bootstrap') {
@@ -775,9 +903,15 @@ async function handleApi(req, res, url) {
       totpEnabled: Boolean(config.totpEnabled && config.totpSecret),
       appName: 'SPECRI',
       hostName: MDNS_HOSTNAME,
-      hostUrl: MDNS_ENABLED && mdnsReady ? `http://${MDNS_HOSTNAME}:${PORT}` : '',
+      hostUrl: MDNS_ENABLED && mdnsReady ? `${HTTPS_ENABLED ? 'https' : 'http'}://${MDNS_HOSTNAME}:${PORT}` : '',
       hostPort: PORT,
-      capacity: { maxParticipantsPerRoom: MAX_PARTICIPANTS_PER_ROOM, participantPreviewLimit: PARTICIPANT_LIST_LIMIT, realtimeTransport: 'sse', mediaMode: 'peer-to-peer-up-to-6' },
+      protocol: HTTPS_ENABLED ? 'https' : 'http',
+      secureContext: HTTPS_ENABLED,
+      bootstrapPort: BOOTSTRAP_PORT,
+      tlsFingerprint: HTTPS_ENABLED ? getTlsFingerprint() : '',
+      certificateSetupRequiredOnRemoteDevices: HTTPS_ENABLED,
+      mediaMode: LIVEKIT_ENABLED ? 'livekit-sfu-configured' : 'peer-to-peer-up-to-6',
+      capacity: { maxParticipantsPerRoom: MAX_PARTICIPANTS_PER_ROOM, participantPreviewLimit: PARTICIPANT_LIST_LIMIT, realtimeTransport: 'sse', mediaMode: LIVEKIT_ENABLED ? 'livekit-sfu-configured' : 'peer-to-peer-up-to-6' },
       sourceUrl: SOURCE_URL,
       lanAddresses: getLanAddresses(),
     });
@@ -1098,6 +1232,25 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, roomState(entry.room, entry.person));
   }
 
+  if (method === 'POST' && route === '/api/room/media-token') {
+    const entry = getParticipant(req);
+    if (!entry) return fail(res, 401, 'Your session has expired. Rejoin the room.');
+    if (!LIVEKIT_ENABLED) return sendJson(res, 200, { enabled: false, mediaMode: 'peer-to-peer-up-to-6' });
+    if (!LIVEKIT_API_KEY || LIVEKIT_API_SECRET.length < 32) return fail(res, 503, 'The local SFU is enabled but its API key/secret are not configured. Run the SPECRI SFU setup tool.');
+    const roomName = `specri-${entry.room.id}`;
+    const canPublish = Boolean(entry.person.isHost || (entry.room.type === 'team' && entry.room.participants.size <= 12));
+    const accessToken = createLiveKitToken({
+      apiKey: LIVEKIT_API_KEY,
+      apiSecret: LIVEKIT_API_SECRET,
+      roomName,
+      identity: String(entry.person.id),
+      displayName: entry.person.name,
+      metadata: { participantId: entry.person.id, isHost: Boolean(entry.person.isHost) },
+      canPublish,
+    });
+    return sendJson(res, 200, { enabled: true, mediaMode: 'livekit-sfu', url: `wss://${req.headers.host}`, token: accessToken, roomName, canPublish }, { 'Cache-Control': 'no-store' });
+  }
+
   if (method === 'GET' && route === '/api/room/events') {
     const entry = getParticipant(req);
     if (!entry) return fail(res, 401, 'Your session has expired. Rejoin the room.');
@@ -1273,15 +1426,17 @@ function serveStatic(req, res, url) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleMainRequest(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=()');
+  res.setHeader('Strict-Transport-Security', HTTPS_ENABLED ? 'max-age=31536000' : 'max-age=0');
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   try {
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    const protocol = req.socket?.encrypted ? 'https' : 'http';
+    const url = new URL(req.url || '/', `${protocol}://${req.headers.host || '127.0.0.1'}`);
     const method = req.method || 'GET';
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !requestOriginAllowed(req)) {
       return fail(res, 403, 'Cross-origin request rejected.');
@@ -1297,11 +1452,32 @@ const server = http.createServer(async (req, res) => {
     }
     if (!error.statusCode || error.statusCode >= 500) console.error('[server]', error);
   }
-});
+}
+
+let tlsCredentials = null;
+if (HTTPS_ENABLED) {
+  try {
+    tlsCredentials = {
+      pfx: fs.readFileSync(TLS_PFX_FILE),
+      passphrase: fs.readFileSync(TLS_PASSWORD_FILE, 'utf8').trim(),
+    };
+    if (!fs.existsSync(TLS_ROOT_CERT_FILE)) throw new Error('SPECRI root CA certificate is missing.');
+  } catch (error) {
+    console.error(`\nSPECRI HTTPS setup is incomplete: ${error.message}`);
+    console.error('On Windows, run Start.bat so tools\setup-local-tls.ps1 can create and trust a local certificate.');
+    console.error('For manual deployments, create a trusted certificate and set SPECRI_TLS_PFX, SPECRI_TLS_PASSWORD_FILE and SPECRI_TLS_ROOT_CERT_FILE.');
+    process.exit(1);
+  }
+}
+
+const server = HTTPS_ENABLED
+  ? https.createServer(tlsCredentials, handleMainRequest)
+  : http.createServer(handleMainRequest);
+attachLiveKitWebSocketProxy(server);
 
 function openLocalApp(port) {
   if (process.env.NO_OPEN === '1') return;
-  const url = `http://127.0.0.1:${port}`;
+  const url = `${HTTPS_ENABLED ? 'https' : 'http'}://127.0.0.1:${port}`;
   const openCommand = process.platform === 'win32'
     ? `start "" "${url}"`
     : process.platform === 'darwin'
@@ -1314,11 +1490,12 @@ function printStartupBanner(port, alreadyRunning = false) {
   const lan = getLanAddresses();
   console.log('\n  SPECRI · LOCAL-FIRST COLLABORATION');
   console.log('  ─────────────────────────────────');
-  console.log(`  This computer:   http://127.0.0.1:${port}`);
+  console.log(`  This computer:   ${HTTPS_ENABLED ? 'https' : 'http'}://127.0.0.1:${port}`);
   if (lan.length) {
     const preferred = lan[0];
     console.log('  PHONE / TABLET ADDRESS (scan the QR in Dashboard → View network links):');
     console.log(`          ${preferred.url}  ·  ${preferred.interface}`);
+    if (HTTPS_ENABLED) console.log(`  FIRST-TIME PHONE TRUST SETUP: http://${preferred.address}:${BOOTSTRAP_PORT || (port + 1)} (install the SPECRI root certificate once)`);
     console.log('  Other private LAN interfaces:');
     for (const address of lan.slice(1)) console.log(`          ${address.url}  ·  ${address.interface}`);
     if (preferred.virtualFallback) console.log('  WARNING: Only virtual/VPN adapters were detected. This address may not be reachable from Wi-Fi.');
@@ -1326,10 +1503,11 @@ function printStartupBanner(port, alreadyRunning = false) {
     console.log('  No private LAN IPv4 address detected. Run ipconfig and check that the host is connected to Wi-Fi/Ethernet.');
   }
   if (MDNS_ENABLED) {
-    console.log(`  Optional mDNS name: http://${MDNS_HOSTNAME}:${port} (experimental; not the phone connection method)`);
+    console.log(`  Optional mDNS name: ${HTTPS_ENABLED ? 'https' : 'http'}://${MDNS_HOSTNAME}:${port} (experimental; not the phone connection method)`);
   } else {
     console.log('  mDNS hostname discovery is disabled by default. SPECRI uses numeric LAN IPv4 links and QR codes for phones.');
   }
+  if (HTTPS_ENABLED) console.log(`  Certificate SHA-256 fingerprint: ${getTlsFingerprint() || 'unavailable'}`);
   console.log('  If the numeric IP opens a timeout/refused error, run Setup-Firewall.bat as Administrator (Private networks only).');
   console.log('  If no numeric IP works, check Wi-Fi client isolation / guest network settings.');
   if (alreadyRunning) {
@@ -1344,7 +1522,8 @@ function printStartupBanner(port, alreadyRunning = false) {
 
 function isSpecriAlreadyRunning(port) {
   return new Promise((resolve) => {
-    const request = http.get({ hostname: '127.0.0.1', port, path: '/api/health', timeout: 1200 }, (response) => {
+    const getter = HTTPS_ENABLED ? https.get : http.get;
+    const request = getter({ hostname: '127.0.0.1', port, path: '/api/health', timeout: 1200, ...(HTTPS_ENABLED ? { rejectUnauthorized: false } : {}) }, (response) => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', (chunk) => { body += chunk; });
@@ -1395,10 +1574,13 @@ server.listen(PORT, HOST, () => {
   const address = server.address();
   if (address && typeof address === 'object') PORT = address.port;
   startMdnsResponder();
+  if (HTTPS_ENABLED) bootstrapServer = startCertificateBootstrapServer();
+  console.log(`  Media mode: ${LIVEKIT_ENABLED ? 'optional LiveKit SFU configured' : 'peer-to-peer mesh fallback (max 6 participants)'} `);
   console.log(`  Persistent host data: ${DATA_DIR}`);
   printStartupBanner(PORT);
 });
 
+let bootstrapServer = null;
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
@@ -1412,6 +1594,7 @@ function shutdown() {
   roomEventStreams.clear();
   if (mdnsSocket) { try { mdnsSocket.close(); } catch { /* already closed */ } mdnsSocket = null; }
   mdnsReady = false;
+  if (bootstrapServer && bootstrapServer.listening) bootstrapServer.close();
   server.close(() => process.exit(0));
   const forceExit = setTimeout(() => {
     server.closeAllConnections?.();

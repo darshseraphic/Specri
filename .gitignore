@@ -50,3 +50,14 @@ Desktop.ini
 *.7z
 *.tar
 *.tar.gz
+
+# Generated local LiveKit API secret/configuration (never commit)
+deploy/livekit-server.yaml
+
+# Generated local HTTPS certificate material
+**/server-password.txt
+**/tls-info.json
+**/certs/
+# Generated optional LiveKit browser SDK artifacts (install on deployment host)
+public/vendor/livekit-client.umd.min.js
+public/vendor/LIVEKIT-CLIENT-LICENSE.txt

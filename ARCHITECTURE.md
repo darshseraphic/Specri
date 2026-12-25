@@ -2,23 +2,27 @@
 
 Copyright (C) 2026 darshseraphic. Licensed under AGPL-3.0-only; see [LICENSE](LICENSE).
 
-This document describes the current implementation. Future/distributed components are identified as planned rather than implemented.
+This document describes the current implementation, including Windows local HTTPS and the optional self-hosted LiveKit SFU integration. Distributed control-plane components remain future work.
 
 ## 1. System overview
 
-SPECRI is a local-first browser application served by a single Node.js process. One computer hosts the server; devices on the same reachable LAN open the host's local URL in a browser.
+SPECRI is a local-first browser application served by a single Node.js process. On Windows, `Start.bat` prepares a host-local certificate authority, runs the app over HTTPS and serves a separate HTTP certificate-onboarding portal. Remote devices install and trust the public root certificate once before using browser media APIs.
 
 ```mermaid
 flowchart TD
-    H[Host computer] --> S[Node.js HTTP server]
-    S --> A[Static browser assets]
-    S --> API[HTTP JSON API]
-    API --> AUTH[Administrator auth]
+    H[Host computer] --> TLS[Node.js HTTPS server :9393]
+    H --> BOOT[HTTP certificate portal :9394]
+    TLS --> A[Static browser assets]
+    TLS --> API[HTTPS JSON API]
+    API --> AUTH[Administrator auth / TOTP]
     API --> ROOMS[In-memory room state]
     ROOMS --> SSE[Server-Sent Events]
-    B1[Host browser] <-- HTTP / SSE --> S
-    B2[Participant browser] <-- HTTP / SSE --> S
-    B1 <-- WebRTC peer media --> B2
+    B1[Host browser] --> TLS
+    B2[Participant browser] --> TLS
+    B1 <-- WebRTC peer mesh fallback --> B2
+    B1 <-->|WSS through HTTPS proxy| LK[Optional local LiveKit SFU]
+    B2 <-->|WSS through HTTPS proxy| LK
+    B2 <-->|LAN UDP / ICE media| LK
 ```
 
 ## 2. Runtime components
@@ -27,13 +31,14 @@ flowchart TD
 
 The backend uses Node.js built-in modules only:
 
-- `node:http` for the HTTP server and streaming responses.
+- `node:https` for the secure application server and streaming responses; `node:http` for the restricted certificate-onboarding portal and development/test mode.
+- `node:net` for the optional LiveKit WebSocket signaling proxy.
 - `node:fs` and `node:path` for static files and local administrator configuration.
 - `node:os` for local IPv4 interface enumeration and OS-specific persistent data paths.
 - `node:dgram` for the optional lightweight mDNS responder. Hostname advertising is disabled by default; numeric LAN IPv4 URLs and QR codes are the default phone connection path.
 - `node:crypto` for scrypt password hashing, timing-safe comparisons, random IDs and tokens.
 
-The server listens on `0.0.0.0` by default so that other devices on the LAN can reach it. The preferred TCP port is `9393`. The server can optionally advertise `specri.local` over mDNS/UDP 5353 when explicitly enabled with `SPECRI_MDNS=1`; this is disabled by default. Numeric LAN IPv4 URLs and in-app QR codes are the default phone path. `PORT` selects a preferred port; automatic fallback tries subsequent ports when enabled. Set `PORT=0` to use an ephemeral OS-assigned port, primarily useful for automated tests.
+The main secure application listens on `0.0.0.0` by default over HTTPS on preferred TCP port `9393`; a minimal HTTP certificate portal normally listens on TCP `9394`. The server can optionally advertise `specri.local` over mDNS/UDP 5353 when explicitly enabled with `SPECRI_MDNS=1`; this is disabled by default. Numeric LAN IPv4 URLs and in-app QR codes are the default phone path. `PORT` selects a preferred port; automatic fallback tries subsequent ports when enabled. Set `PORT=0` to use an ephemeral OS-assigned port, primarily useful for automated tests.
 
 ### Frontend — `public/`
 
@@ -53,7 +58,7 @@ The frontend is framework-free vanilla JavaScript. Dynamic text inserted into HT
 4. The backend normalizes the username to lowercase, derives a salted scrypt password hash, creates a Base32 TOTP secret and stores the username, password salt/hash, TOTP state and recovery-code hashes in the host OS application-data directory (or an explicitly configured `SPECRI_DATA_DIR`). On Windows, the default is `%LOCALAPPDATA%\SPECRI\data\config.json`. An earlier repository-local `data/config.json` is migrated on first run when the default host data directory is selected.
 5. The administrator creates a room. The backend creates a room ID, six-character join code and random host participant token.
 6. Participants submit the room code, display name and optional room password. The backend issues a random room token.
-7. Clients use HTTP JSON endpoints for commands and an SSE stream for server-to-client events.
+7. Clients use HTTPS JSON endpoints for commands and an SSE stream for server-to-client events.
 8. When a room is closed, its participant tokens and event streams are removed. All room state is in-memory and is lost when the server stops.
 
 ## 4. Authentication and authorization boundaries
@@ -71,19 +76,17 @@ The frontend is framework-free vanilla JavaScript. Dynamic text inserted into HT
 | End room | Host participant token |
 | SSE stream | Participant room token in `X-Room-Token` header |
 
-The current model has no granular teacher/student capabilities. Any admitted participant can use the room collaboration APIs. Only the host can close the room.
+The current model has no granular teacher/student capabilities. Any admitted participant can use the room collaboration APIs. Only the host can close the room. When SFU mode is enabled, the backend mints a room-scoped LiveKit JWT for an admitted participant; the LiveKit API secret remains in the server environment.
 
 ## 5. Realtime transport
 
-The current control-plane transport is Server-Sent Events (SSE), not WebSockets. Clients open a streaming `fetch()` request and provide their room token in `X-Room-Token`. The server sends named events and heartbeat comments. Slow connections are disconnected rather than allowed to accumulate an unbounded response buffer.
-
-The frontend reconnects the SSE stream after interruption and performs periodic state reconciliation. All room/event maps are process-local, so the current implementation supports one server process only.
+The control-plane transport is Server-Sent Events (SSE). Clients open a streaming `fetch()` request and provide their room token in `X-Room-Token`. The server sends named events and heartbeat comments. Slow connections are disconnected rather than allowed to accumulate an unbounded response buffer. The frontend retries with backoff, refreshes room state when visibility returns and reconnects on `online` / `pageshow`; mobile OS background suspension can still interrupt delivery. All room/event maps are process-local, so the current implementation supports one server process only. LiveKit signaling uses a WebSocket upgrade proxied through the same HTTPS origin.
 
 ## 6. Media plane
 
-Small rooms use browser WebRTC peer-to-peer mesh connections. The application intentionally limits this feature to six participants. There is no configured STUN/TURN infrastructure and no SFU in the current demo. Browsers and local network policy determine whether direct peer connections can be established.
+When the optional LiveKit mode is disabled, rooms use browser WebRTC peer-to-peer mesh and are limited to six participants. When enabled, the backend mints a signed, room-scoped JWT and the browser joins the self-hosted LiveKit SFU. The local profile uses UDP 50000–60000 and TCP 7881 for ICE media, while signaling is proxied over WSS through SPECRI HTTPS. The local profile does not configure TURN. The SDK is downloaded once by the installer and served as a local asset; it is not fetched from a CDN at runtime.
 
-A 1,000-viewer screen broadcast requires a Selective Forwarding Unit (SFU) and a webinar-like model. See [docs/SCALING.md](docs/SCALING.md).
+The optional SFU is an integration, not a 1,000-viewer guarantee. LiveKit rooms must fit on one media node; capacity depends on CPU, packet throughput, bitrate, publisher/subscriber mix, access points and client hardware. See [docs/SCALING.md](docs/SCALING.md).
 
 ## 7. Data and persistence
 
@@ -101,14 +104,16 @@ There is no PostgreSQL database or Redis service in this release. PostgreSQL is 
 
 The current implementation includes a normalized host administrator username, salted scrypt password hashing, timing-safe hash comparison, cryptographically random tokens, HttpOnly/SameSite Strict admin cookies, origin checks for state-changing requests, basic in-memory throttling for administrator setup/login and protected room joins, password length bounds, request-body limits, signal payload limits, static path containment checks and browser security headers.
 
-Important remaining limitations include plain HTTP by default, in-memory-only authentication sessions, single-process state, no production abuse detection, no granular room roles, no file upload route and no distributed security controls. Read [SECURITY.md](SECURITY.md).
+Important remaining limitations include manual trust installation on each phone, an HTTP-only public-certificate onboarding portal (fingerprint verification is required), non-Windows manual TLS provisioning, in-memory-only authentication sessions, single-process state, no production abuse detection, no granular room roles, no file upload route, no configured TURN and no distributed security controls. Read [SECURITY.md](SECURITY.md).
 
 ## 9. Operational boundaries
 
 - When explicitly enabled, the mDNS responder maps `specri.local` to eligible LAN IPv4 addresses. By default, the server advertises no mDNS host name; it enumerates private LAN IPv4 addresses, prefers Wi-Fi/Ethernet over recognized virtual adapters, prints direct URLs and serves local QR codes. This is host-name resolution, not discovery or federation of other SPECRI servers.
 - Client isolation, VLANs, firewall rules and host firewall profiles can prevent participants from connecting.
-- Browser camera, microphone and screen-capture APIs on remote devices generally require a trusted HTTPS origin.
-- The process must stay running for the room to remain available.
+- Browser camera, microphone and screen-capture APIs on remote devices require a trusted secure context; install the host root CA and verify its fingerprint before media use.
+- The separate onboarding portal uses HTTP only to deliver the public root certificate; it must remain on a trusted private LAN.
+- The process and optional SFU must stay running for the room/media session to remain available.
+- Mobile browsers may suspend SSE while backgrounded; the client reconnects and reconciles on resume, but this needs physical-device verification.
 - The synthetic load test exercises the control plane only. It is not a media benchmark.
 
 

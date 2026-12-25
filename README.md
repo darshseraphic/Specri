@@ -40,7 +40,7 @@ Typical environments include:
 - **Workshops and training sessions:** participants can join temporary rooms from their own devices.
 - **Small project groups:** teams can use temporary chat, notes, reactions and supported peer-to-peer media.
 
-> **Project status:** SPECRI is an early-stage, single-process demo. It is suitable for controlled local evaluation and small-group testing. It is not a production-ready 1,000-person audio/video system. The current release does not include PostgreSQL, Redis, a media SFU, file uploads, or built-in HTTPS certificate management. An internal code-assisted security review is documented, but SPECRI has **not** received independent penetration testing or production security certification. Physical-device Wi-Fi/LAN testing must still be completed on the target network.
+> **Project status:** SPECRI is an early-stage, single-process application for controlled LAN evaluation. Windows `Start.bat` now prepares local HTTPS and a certificate-onboarding portal for phones/tablets. Small rooms can use peer-to-peer WebRTC; an optional self-hosted LiveKit SFU integration can be installed for server-forwarded media. It is **not** certified for 1,000 concurrent media users. PostgreSQL, Redis, distributed API state and file uploads are not included. Independent penetration testing and physical-device Wi-Fi/LAN validation remain outstanding.
 
 ## Current features
 
@@ -62,15 +62,18 @@ Typical environments include:
 | Shared notes and screen markers | Implemented |
 | Browser screen sharing and screen controls | Implemented where browser permissions allow |
 | LAN preflight page (`/lan-check.html`) | Added for separate-device host reachability and browser capability checks; not a substitute for end-to-end testing |
-| Small-room WebRTC mesh | Implemented, limited to 6 participants |
+| Small-room WebRTC mesh fallback | Implemented, limited to 6 participants |
+| Built-in Windows local HTTPS certificate setup | Implemented; each remote device must trust the SPECRI root certificate once |
+| Local HTTP certificate-onboarding portal | Implemented on the host bootstrap port (default TCP 9394) |
+| Optional self-hosted LiveKit SFU | Integrated; install with `tools/install-livekit-sfu.ps1` and Docker Desktop host networking |
 | Server-sent events (SSE) | Implemented for realtime room events |
 | Light, Dark and System themes | Implemented |
 | Mobile, tablet and desktop layouts | Responsive UI implemented; manual browser/device validation is still required |
 | Multi-server discovery and distributed sessions | Planned |
 | PostgreSQL persistence and Redis coordination | Planned |
-| SFU-based large-room media | Planned |
+| 1,000-viewer single-room media benchmark | Not yet measured |
 | File uploads and file sharing | Planned |
-| Built-in local HTTPS setup | Planned |
+
 
 The product may display controls and concepts that are still being refined. Refer to [`ROADMAP.md`](ROADMAP.md) for the distinction between implemented, in-progress and planned work.
 
@@ -78,7 +81,7 @@ The product may display controls and concepts that are still being refined. Refe
 
 ### Requirements
 
-- **Node.js 22.21 or newer.** The project uses Node.js built-in modules and does not require third-party runtime dependencies at this stage.
+- **Node.js 22.21 or newer.** The core API uses Node.js built-in modules. The optional LiveKit browser SDK is separately installed and served locally when SFU mode is enabled.
 - **Windows 10/11** for the supplied `Start.bat` launcher.
 - A private Wi-Fi or wired LAN that allows client devices to reach the host computer.
 - A current browser on participant devices (Chrome, Edge, Firefox or Safari).
@@ -91,33 +94,33 @@ The product may display controls and concepts that are still being refined. Refe
 4. Optional: copy `.env.example` to `.env` and adjust the settings.
 5. Double-click `Start.bat`.
 6. Keep the terminal window open while the workspace is in use.
-7. On the host, SPECRI opens automatically. For phones and other devices, scan the QR code from Dashboard → View network links, or use the numeric **Direct Wi-Fi / LAN IPv4** URL printed in the terminal (for example, `http://192.168.1.20:9393`). `.local` mDNS is disabled by default.
-8. On first launch, complete setup from the host computer using the `This computer` loopback URL. Choose an administrator username and password, scan the generated TOTP QR code, verify a six-digit authenticator code, and save the ten one-time recovery codes.
-9. On later launches, sign in with username, password and authenticator code (or an unused recovery code). Older password-only installations keep their existing password and are prompted to enroll an authenticator on the host computer the next time they sign in.
-10. Create a classroom or team room and share its local invitation link or room code.
+7. On Windows, `Start.bat` creates a host-local certificate authority, trusts it for the current Windows user, and starts the main app over HTTPS at `https://127.0.0.1:9393` (or the actual port printed). It also starts a minimal HTTP certificate-onboarding portal on TCP `9394` (or the printed fallback port).
+8. For each phone/tablet, first open the portal URL printed by the host (for example, `http://192.168.1.20:9394`), download `SPECRI-LAN-Root-CA.cer`, compare the portal SHA-256 fingerprint with the one printed in the host terminal, and install/trust that root certificate on the device. Then open the HTTPS LAN URL, for example `https://192.168.1.20:9393`. The dashboard provides HTTPS QR codes after the trust step. Certificate trust is required for remote camera, microphone and screen-capture APIs.
+9. On first launch, complete setup from the host computer using the `This computer` loopback URL. Choose an administrator username and password, scan the generated TOTP QR code, verify a six-digit authenticator code, and save the ten one-time recovery codes.
+10. On later launches, sign in with username, password and authenticator code (or an unused recovery code). Older password-only installations keep their existing password and are prompted to enroll an authenticator on the host computer the next time they sign in.
+11. Create a classroom or team room and share its local invitation link or room code.
 
 ### Start from a terminal
 
-```bash
+On Windows, use `Start.bat`; it generates/trusts the host-local TLS certificate before starting Node. For a manual Windows terminal start, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-local-tls.ps1
 npm start
 ```
 
-Or run the server directly:
+For macOS/Linux, configure the manual TLS certificate variables described in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before `npm start`. Only for isolated development/tests may you set `SPECRI_HTTPS=0` in `.env`; remote camera, microphone and screen sharing will not work over plain LAN HTTP.
 
-```bash
-node --env-file-if-exists=.env src/server.js
-```
-
-The server uses Node.js built-in modules. There is no current runtime dependency installation step. `npm ci` is included in the standard workflow so the project can safely add pinned dependencies later without changing the development setup. The package is marked private in npm metadata to prevent accidental publication to the npm registry; this does not make the GitHub repository private.
+The core SPECRI server uses Node.js built-in modules. The optional SFU browser client is downloaded once by the LiveKit installer and copied under `public/vendor/`; it is then served locally, so client pages do not fetch the SDK from a CDN at runtime. The optional LiveKit Docker image is also pulled during installation and runs on the host network. After setup, core app and media traffic stay on the local network. The package is marked private in npm metadata to prevent accidental publication to the npm registry; this does not make the GitHub repository private.
 
 ### Join from another device
 
 1. Connect the phone, tablet or laptop to the same Wi-Fi or wired LAN as the host.
-2. Use one of the LAN URLs printed by SPECRI, for example `http://192.168.1.20:9393`.
+2. If the device has already trusted the SPECRI root certificate, use the HTTPS LAN URL, for example `https://192.168.1.20:9393`. Otherwise open the certificate portal first, usually `http://192.168.1.20:9394`.
 3. Open the invitation link or enter the room code.
 4. Choose a display name and enter the room password if the host configured one.
 
-Use the numeric Direct Wi-Fi / LAN IPv4 address printed by the host, or scan the QR code in Dashboard → View network links. SPECRI disables `.local` mDNS advertisement by default because mobile browser and network resolver behavior varies. Do not use `specri.local` as the default phone address. If the numeric IP opens but times out, check the host firewall and Wi-Fi client isolation. A loopback address such as `127.0.0.1` refers to the device making the request, not the host. The host computer must remain powered on and SPECRI must remain running. Guest Wi-Fi isolation, VLAN rules or firewall policies can prevent local connections. For a device-side reachability and browser-capability preflight, open `/lan-check.html` from the participant device. Follow [`docs/REAL_DEVICE_LAN_TESTING.md`](docs/REAL_DEVICE_LAN_TESTING.md) for the full two-device test.
+Use the numeric Direct Wi-Fi / LAN IPv4 address printed by the host, not `.local` DNS. On each client, install the SPECRI root certificate from the HTTP onboarding portal and verify its SHA-256 fingerprint against the host terminal before opening the HTTPS URL. On iOS, after installing the profile, enable full trust under Settings → General → About → Certificate Trust Settings. On Android, install it as a CA certificate using the device's Security / Encryption & credentials settings; manufacturer menus and browser policies vary. If the numeric IP opens but times out, check the host firewall and Wi-Fi client isolation. A loopback address such as `127.0.0.1` refers to the device making the request, not the host. The host computer must remain powered on and SPECRI must remain running. Guest Wi-Fi isolation, VLAN rules or firewall policies can prevent local connections. For a device-side reachability and browser-capability preflight, open `/lan-check.html` from the participant device. Follow [`docs/REAL_DEVICE_LAN_TESTING.md`](docs/REAL_DEVICE_LAN_TESTING.md) for the full two-device test.
 
 ## Development setup
 
@@ -129,10 +132,11 @@ cd specri
 npm ci
 npm run check
 npm test
+# Start manually after TLS has been provisioned; see docs/DEPLOYMENT.md
 npm start
 ```
 
-There are no third-party dependencies in the current package manifest. The lockfile is still committed so CI and future dependency additions have a reproducible baseline.
+The core package manifest has no mandatory third-party runtime dependencies. The optional `livekit-client` browser SDK is installed separately by the SFU setup tool, pinned to version 2.26.3, and copied into `public/vendor/` for local serving.
 
 ### Useful commands
 
@@ -153,50 +157,57 @@ Copy `.env.example` to `.env`. The server reads `.env` through Node's `--env-fil
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PORT` | `9393` | Preferred HTTP port. If busy, automatic fallback tries subsequent ports. Use `0` to let the OS choose an available port. |
+| `PORT` | `9393` | Preferred HTTPS app port. If busy, automatic fallback tries subsequent ports. Use `0` to let the OS choose an available port. |
+| `SPECRI_TLS_PFX` / `SPECRI_TLS_PASSWORD_FILE` / `SPECRI_TLS_ROOT_CERT_FILE` | Host data certificate directory | Optional paths for manual TLS deployments. The Windows launcher writes these files under host data by default. |
 | `AUTO_PORT_FALLBACK` | Enabled if `PORT` is not set | Set to `1` to try subsequent ports if the preferred port is occupied. |
 | `MAX_PARTICIPANTS_PER_ROOM` | `2000` | Admission limit, not a measured performance guarantee. Values are bounded by the server. |
 | `SPECRI_HOST` | `0.0.0.0` | Interface to bind. `0.0.0.0` allows other LAN devices to connect. |
 | `SPECRI_DATA_DIR` | OS application-data directory | Optional override for persistent host configuration. On Windows the default is `%LOCALAPPDATA%\SPECRI\data`. |
 | `NO_OPEN` | Unset | Set to `1` to prevent automatic browser opening on the host. |
 | `SPECRI_MDNS` | `0` | Opt in to advertising `specri.local` over mDNS. Disabled by default; use the numeric LAN IPv4 address or in-app QR code for phones. |
-| `SPECRI_MDNS_HOST` | `specri` | Single-label optional mDNS hostname; available as `http://specri.local:<port>` where clients and networks support mDNS. Direct LAN IP URLs are recommended. |
+| `SPECRI_MDNS_HOST` | `specri` | Single-label optional mDNS hostname; available as `https://specri.local:<port>` where clients and networks support mDNS. Direct LAN IP URLs are recommended. |
 | `SPECRI_SOURCE_URL` | `https://github.com/darshseraphic/specri` | Source-code link displayed in the application. |
 | `SPECRI_TRUST_PROXY` | `0` | Set to `1` only behind a trusted HTTPS reverse proxy that sets `X-Forwarded-Proto`. |
 | `SPECRI_COOKIE_SECURE` | `0` | Set to `1` when HTTPS is terminated by a trusted reverse proxy so the admin cookie receives `Secure`. |
+| `SPECRI_HTTPS` | `1` | Set to `0` only for isolated development/test runs. Remote browser media requires trusted HTTPS. |
+| `SPECRI_BOOTSTRAP_PORT` | `9394` | HTTP-only certificate onboarding portal port; tries subsequent ports if occupied. |
+| `SPECRI_LIVEKIT_ENABLED` | `0` | Set to `1` using the SFU installer to enable LiveKit media mode. |
+| `SPECRI_LIVEKIT_API_KEY` / `SPECRI_LIVEKIT_API_SECRET` | Empty | Local LiveKit signing credentials, created by the SFU installer and stored in untracked `.env`. |
+| `SPECRI_LIVEKIT_HOST` / `SPECRI_LIVEKIT_PORT` | `127.0.0.1` / `7880` | Local LiveKit signal server endpoint behind SPECRI's HTTPS WebSocket proxy. |
 
-The server binds to all interfaces by default to support same-network access. Numeric LAN IPv4 URLs and QR codes are the default discovery path. mDNS is an optional opt-in feature using UDP `5353`; it is disabled by default because support varies across mobile browsers and networks. The HTTP service defaults to TCP `9393` (or the next port if the preferred one is occupied). Do not expose the demo's plain HTTP port to the public internet.
+The secure application binds to all interfaces by default and uses HTTPS on TCP `9393`. On Windows, `Start.bat` creates a local CA and leaf certificate; client devices must manually trust the CA once. A separate minimal HTTP onboarding portal defaults to TCP `9394` and serves only the public root certificate plus setup instructions. Do not expose the onboarding portal or SPECRI to untrusted/public networks. mDNS remains opt-in and disabled by default.
 
 ## How it works
 
 ```text
 Host computer
-  └── Node.js HTTP server
+  └── Node.js HTTPS server
        ├── Serves public/ (HTML, CSS, browser JavaScript and logo)
        ├── Handles setup, login and administrator session
        ├── Creates temporary rooms and participant tokens
        ├── Stores active room state in process memory
        └── Publishes room events over Server-Sent Events
               ▲
-              │ HTTP APIs + SSE
+              │ HTTPS APIs + SSE
               │
     Desktop / laptop / tablet / phone browsers
        ├── Room chat, notes, reactions and markers
-       └── Peer-to-peer WebRTC for tiny rooms (up to 6 participants)
+       ├── Peer-to-peer WebRTC fallback for tiny rooms (up to 6 participants)
+       └── Optional self-hosted LiveKit SFU over WSS + LAN UDP media
 ```
 
-The current application is intentionally a small Node.js server with a static browser frontend and a locally bundled QR Code generator for offline authenticator enrollment. The live room state is process-local. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the implementation breakdown and [`docs/SCALING.md`](docs/SCALING.md) for a future distributed design.
+The current application is intentionally a small Node.js server with a static browser frontend and locally bundled QR Code generation for offline authenticator enrollment and LAN joining. The live room state is process-local. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the implementation breakdown and [`docs/SCALING.md`](docs/SCALING.md) for a future distributed design.
 
-## Capacity and media: read before making claims
+## Optional LiveKit SFU and capacity: read before making claims
 
 SPECRI has separate control-plane and media-plane workloads.
 
 - **Control plane:** room admission, participant presence, chat, shared notes, reactions and signaling. The current implementation uses a single Node.js process, in-memory maps and SSE streams.
-- **Media plane:** camera, microphone and screen tracks. The current demo uses browser WebRTC peer-to-peer mesh and limits rooms to six participants.
+- **Media plane:** camera, microphone and screen tracks. Without the optional SFU, browser WebRTC peer-to-peer mesh is limited to six participants. With SFU mode installed, the browser SDK is served locally and short-lived room tokens are signed by the SPECRI backend; LiveKit routes media through a local SFU node.
 
-An earlier demo snapshot reported a synthetic test of 1,001 connected control-plane clients with test-event fan-out on its test host. That historical result has not been independently reproduced against this repository-preparation snapshot. In any case, such a test is not a general capacity guarantee and does not prove that 1,000 real devices can render a page, use Wi-Fi reliably, or receive live audio/video or screen sharing.
+An earlier demo snapshot reported a synthetic test of 1,001 connected control-plane clients with test-event fan-out. That historical result is not a capacity guarantee and does not prove that 1,000 real devices can render a page, stay connected over mobile Wi-Fi, or receive live audio/video or screen sharing. A physical-device Wi-Fi/LAN test has not yet been completed on your target network.
 
-A 1,000-viewer classroom requires an SFU-based broadcast architecture, a tested media node, sufficient network throughput, admission controls, reliable HTTPS/WSS and representative hardware/network benchmarks. Redis and PostgreSQL are also needed before horizontal API scaling or durable institutional data is introduced. See [`docs/SCALING.md`](docs/SCALING.md).
+A 1,000-viewer classroom requires a tested SFU-based broadcast architecture, one sufficiently provisioned media node per room, enough network throughput, admission controls, reliable HTTPS/WSS and representative hardware/network benchmarks. The optional LiveKit integration is a media transport implementation, not a claim that any particular room size has been verified. Redis and PostgreSQL are also needed before horizontal API scaling or durable institutional data is introduced. See [`docs/SCALING.md`](docs/SCALING.md).
 
 ## Administrator two-factor authentication and password recovery
 
@@ -217,7 +228,7 @@ The TOTP secret must remain available to the host so it can verify codes. It is 
 - State-changing requests with an Origin header are checked against the request host and protocol. Cross-site Fetch Metadata is also rejected.
 - Repeated failed administrator login/setup attempts are throttled in process memory.
 - Room tokens and active collaboration content are held in process memory and are cleared when the server stops.
-- SPECRI defaults to TCP port `9393` and prints numeric private LAN IPv4 links. The dashboard provides QR codes that encode those numeric URLs. Optional mDNS can be enabled with `SPECRI_MDNS=1` but is not the default phone path. The server uses plain HTTP by default. This is suitable only for a trusted private LAN during evaluation. HTTPS is necessary for strong transport security and for browser media capture from remote LAN devices.
+- SPECRI defaults to HTTPS TCP port `9393` and a certificate-onboarding HTTP portal on TCP `9394`. The generated root CA private key remains in the host's Windows certificate store and is not exposed; only the public root certificate is downloadable. Compare the SHA-256 fingerprint printed on the host with the onboarding portal before trusting it on a phone. The local HTTPS setup is implemented for the Windows launcher; non-Windows/manual deployments must provision their own trusted certificate.
 
 These controls do not make the demo production-secure. Review [`SECURITY.md`](SECURITY.md) before deployment and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) before exposing the server to a network beyond a trusted lab or office LAN.
 
@@ -241,7 +252,7 @@ specri/
 │   ├── lan-check.css           # Diagnostics page styling
 │   └── styles.css              # Responsive layout and themes
 ├── src/
-│   └── server.js               # HTTP API, auth, room lifecycle and static server
+│   └── server.js               # HTTPS API, auth, room lifecycle, SFU token minting and static server
 ├── tests/
 │   └── smoke.test.js           # End-to-end integration smoke test
 ├── tools/

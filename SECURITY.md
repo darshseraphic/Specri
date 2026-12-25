@@ -14,7 +14,7 @@ The current implementation includes:
 
 - Administrator usernames are normalized and stored with salted `scrypt` password hashes; passwords are never stored in plaintext. `crypto.timingSafeEqual` is used for hash comparison.
 - Cryptographically random administrator session IDs, participant room tokens and room identifiers.
-- Administrator cookies marked `HttpOnly` and `SameSite=Strict`; `Secure` is added for direct TLS or when explicitly configured behind a trusted HTTPS proxy.
+- Administrator cookies marked `HttpOnly`, `SameSite=Strict` and `Secure` when the request is served directly over HTTPS (or through an explicitly trusted TLS-terminating proxy).
 - Origin/Fetch Metadata checks for state-changing HTTP requests.
 - Basic per-client-IP, in-memory throttling for failed first-run setup, administrator login and password-protected room-join attempts. Password lengths are bounded before scrypt verification.
 - JSON request-body bounds, content-type checks, peer-signaling payload limits and bounded chat/marker/signal histories.
@@ -27,26 +27,35 @@ These are code-level safeguards, not a certification or guarantee that every vul
 
 ## Known security and operational limitations
 
-- **Plain HTTP by default:** traffic, credentials and room tokens can be observed or modified by an attacker with access to the same untrusted network. The built-in server does not provision TLS certificates.
-- **Remote media context:** browser camera, microphone and screen-capture features generally require a trusted HTTPS origin on remote client devices.
+- **Private root CA onboarding:** Windows `Start.bat` creates a host-local CA and serves its public certificate from a minimal HTTP onboarding portal. The CA private key is kept in the host user's Windows certificate store and is not downloadable. The fingerprint must be compared with the host terminal before installing the root on each client device. The TLS script restricts the host data directory to the current Windows user and LocalSystem; if custom storage does not support NTFS ACLs, deployment must stop and permissions must be secured manually. Because the certificate is downloaded over HTTP, a device on an untrusted network could attempt substitution; fingerprint verification is mandatory. This local CA is for a controlled LAN, not a public-trust certificate.
+- **Leaf key storage:** the leaf certificate PFX and its application-readable password are stored in the host data `certs` directory. Windows ACLs are restricted to the current user and LocalSystem; do not copy that directory to shared drives or backups without encryption.
+- **Manual trust on clients:** the Windows launcher cannot silently install a CA on remote phones. Each Android/iOS/desktop client must install and trust the public root certificate once. Device-management policy or browser trust settings may block user-installed roots.
+- **Non-Windows/manual deployment:** the included automatic certificate generation helper is for Windows 10/11. Other deployments must supply a valid PFX, password file and root certificate using the documented TLS environment variables.
+- **HTTPS bootstrap portal:** the application itself is HTTPS by default on Windows, but the separate certificate-onboarding portal is HTTP-only and must remain restricted to trusted private LANs. Do not expose it to the public internet.
 - **Single-process state:** administrator sessions, participant tokens, rooms and SSE subscriptions live in memory. Restarting the process clears active sessions and temporary room content. There is no distributed session store.
 - **In-memory throttling:** setup, login and room-join throttles are process-local and can be bypassed by distributed sources or a process restart. They are not a production abuse-control system.
 - **No persistent database:** PostgreSQL and Redis are not included in this release.
-- **No WebSocket implementation:** room realtime updates use Server-Sent Events (SSE); WebRTC signaling is carried through HTTP endpoints.
+- **SSE mobile behavior:** browsers may suspend SSE and timers when a phone sleeps or a tab is backgrounded. SPECRI reconciles state and reconnects on visibility/online events, but uninterrupted background delivery is not guaranteed and must be tested on target devices. The optional LiveKit signaling WebSocket is separately proxied through the HTTPS listener.
 - **No file upload feature:** file-sharing security is therefore not implemented or validated in this version. Do not assume file transfer is supported.
 - **Limited authorization model:** the host can end a room; admitted participants can use room collaboration endpoints. Fine-grained teacher/student roles, moderator privileges and publishing controls are not implemented.
-- **Small-room media only:** peer-to-peer WebRTC mesh is limited to six participants. There is no integrated SFU, STUN/TURN deployment or 1,000-person media path.
+- **Media is optional and unbenchmarked:** without the optional LiveKit integration, peer-to-peer WebRTC mesh is limited to six participants. The LiveKit SFU integration is self-hosted and uses backend-signed room tokens, but the project has not validated a 1,000-person room or real-device media throughput. TURN is not configured in the local-LAN profile; cross-subnet and restrictive-network connectivity may fail without TURN/network work.
 - **Network discovery is limited:** the server enumerates local IPv4 addresses on the host; it does not discover other SPECRI servers across the network.
 - **No independent audit:** the automated tests are smoke/integration tests and do not replace threat modelling, penetration testing or a professional review.
+
+## Optional LiveKit SFU security
+
+When `SPECRI_LIVEKIT_ENABLED=1`, the SPECRI backend signs room-scoped JWTs with the LiveKit API secret kept in the host's untracked `.env`. The secret is not sent to the browser. The HTTPS server proxies `/rtc` WebSocket upgrades to the host-local LiveKit signaling port. Keep TCP `7880` inaccessible from client subnets; only the proxy should reach it. Media uses UDP `50000–60000` and optional TCP `7881` on the private LAN. The included firewall helper scopes these rules to the Windows Private profile and `LocalSubnet`.
+
+The LiveKit container uses host networking so it can advertise the host's LAN media interfaces. Review Docker Desktop host-networking settings and firewall behavior before use. The optional installer downloads a browser SDK and container image; the app serves the SDK locally after installation. Keep `deploy/livekit-server.yaml`, `.env` and all generated host secrets out of Git. This integration currently has token-signing and code-level tests, not an independent end-to-end SFU penetration test.
 
 ## Safe evaluation guidance
 
 1. Run SPECRI only on a trusted private Wi-Fi or wired LAN.
-2. Do not port-forward the SPECRI port or expose the plain HTTP listener to the public internet.
+2. Do not port-forward SPECRI or expose the HTTP certificate-onboarding portal to the public internet. Keep the app and host CA limited to trusted private networks.
 3. Allow Node.js through the host firewall only on private networks when appropriate.
 4. Choose a non-obvious administrator username and a unique password during first-run setup; use room passwords for sessions that need restricted entry.
 5. Keep the persistent host configuration file (`config.json`, normally outside the application folder) and `.env` private; never attach them to issues or support requests.
-6. Use trusted HTTPS for remote-device media and for any environment where transport confidentiality is required.
+6. Install the root certificate on each remote device only after fingerprint verification. Revoke/remove the root from devices when retiring the host. Use managed public-trust TLS rather than this local CA for internet-facing deployments.
 7. Stop the server when a demo is finished.
 8. Treat any leaked password, token, cookie, certificate or key as compromised and rotate/revoke it.
 
@@ -54,13 +63,13 @@ These are code-level safeguards, not a certification or guarantee that every vul
 
 A production deployment needs, at minimum:
 
-- HTTPS/WSS with managed certificates and correctly configured `Secure`, `HttpOnly` and `SameSite` cookies.
+- Independent verification of the local certificate lifecycle and device trust instructions; use managed certificates for any domain reachable beyond a private LAN.
 - A documented threat model, independent security review and penetration test.
 - Persistent and distributed session/state management, authorization tests and audit logging that excludes secrets.
 - Distributed rate limiting, abuse detection, moderation and operational monitoring.
 - Robust graceful shutdown, observability, backups, patch/update process and incident response procedure.
 - A secure file-transfer design before adding upload/download functionality.
-- SFU-based media, short-lived server-issued media tokens, strict publisher permissions and capacity benchmarks before large-room use.
+- Review and test the optional LiveKit SFU integration, token grants, admission/publisher policy, firewall restrictions and single-node capacity. Add TURN for network environments that require it. Benchmark before large-room use.
 - Verification of trusted reverse-proxy behavior, firewall rules and browser isolation assumptions.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), [`docs/SCALING.md`](docs/SCALING.md), and [`docs/PRODUCTION_SECURITY_REVIEW.md`](docs/PRODUCTION_SECURITY_REVIEW.md).
@@ -89,4 +98,4 @@ The application does not currently provide administrator self-service TOTP re-en
 
 ### Enrollment and transport considerations
 
-Authenticator enrollment exposes the TOTP secret to the browser of the pending administrator session so it can display the QR code and manual key. Use the host computer itself for initial setup where practical. The demo server defaults to HTTP; HTTP does not encrypt traffic on the LAN. Do not perform enrollment over an untrusted or shared network. Before production deployment across untrusted networks, configure trusted HTTPS and verify browser/client behavior. QR endpoints use no-store cache directives and require the pending administrator enrollment session.
+Authenticator enrollment exposes the TOTP secret to the browser of the pending administrator session so it can display the QR code and manual key. Use the host computer itself for initial setup where practical. On Windows, the launcher now starts the main application over host-local HTTPS. The host browser trusts the host-local CA after setup; remote client devices must install the public root certificate via the separate HTTP onboarding portal and verify its SHA-256 fingerprint against the host terminal. The onboarding portal itself is not encrypted, so never use it over a guest/untrusted network and never skip fingerprint comparison. QR enrollment endpoints remain no-store and require the pending administrator enrollment session.

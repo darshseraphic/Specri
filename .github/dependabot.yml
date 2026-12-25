@@ -18,3 +18,19 @@ updates:
     labels:
       - ci
       - dependencies
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "docker"
+
+  - package-ecosystem: "npm"
+    directory: "/tools/livekit-sdk"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "media"

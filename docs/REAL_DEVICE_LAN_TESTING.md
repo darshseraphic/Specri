@@ -1,123 +1,98 @@
-# Real-device LAN test plan
+# Real-device LAN and media test plan
 
 Copyright (C) 2026 darshseraphic. Licensed under GNU AGPL-3.0-only; see [`../LICENSE`](../LICENSE).
 
-> **Status: test kit prepared; physical-device test results are not yet recorded.** A successful loopback or same-host interface request is not a real Wi-Fi test. This plan must be run on the actual host computer and at least one separate phone/tablet/laptop on the intended network.
+> **Status: test procedure is implemented; physical-device execution is still pending.** The development container cannot validate an actual Android/iOS phone, Wi-Fi access point, AP isolation policy or media quality. Do not mark these checks complete based on same-host/synthetic tests.
 
-## Purpose
+## Test matrix
 
-Verify that a participant device can reach a SPECRI host over Wi-Fi or wired LAN, join the same temporary room, exchange realtime events and use the supported browser features.
+Record actual hardware, OS/browser versions, Wi-Fi router/AP model, network profile, subnet/VLAN and results. At minimum test one Windows host, one Android Chrome device and one iPhone/iPad Safari device. Add a second desktop browser if available.
 
-## Test equipment
+| Test case | Android Chrome | iOS Safari | Second desktop | Result / notes |
+|---|---|---|---|---|
+| Open HTTP certificate setup portal | Pending | Pending | Pending |  |
+| Download root certificate and verify SHA-256 fingerprint | Pending | Pending | Pending |  |
+| Install/trust root CA, reopen browser | Pending | Pending | Pending |  |
+| HTTPS app opens without certificate warning | Pending | Pending | Pending |  |
+| `window.isSecureContext` is true | Pending | Pending | Pending |  |
+| Camera permission and local preview | Pending | Pending | Pending |  |
+| Microphone permission and audio | Pending | Pending | Pending |  |
+| Screen capture / screen-share permission | Device/browser dependent | Device/browser dependent | Pending |  |
+| Join room by numeric IP / QR code | Pending | Pending | Pending |  |
+| Bidirectional chat, reactions, notes | Pending | Pending | Pending |  |
+| SSE update arrives while foregrounded | Pending | Pending | Pending |  |
+| Lock phone / background tab for 1–5 minutes, then resume | Pending | Pending | Pending |  |
+| Confirm state reconciliation after SSE reconnect | Pending | Pending | Pending |  |
+| Wi-Fi roam / brief disconnect and reconnect | Pending | Pending | Pending |  |
+| Peer-to-peer media in room of 2–6 people | Pending | Pending | Pending |  |
+| LiveKit SFU media with at least 8 participants | Pending | Pending | Pending |  |
+| 30+ viewers and one presenter screen share | Pending | Pending | Pending |  |
+| Wi-Fi jitter, packet loss and glass-to-glass latency recorded | Pending | Pending | Pending |  |
+| Guest Wi-Fi / AP client isolation behavior recorded | Pending | Pending | Pending |  |
 
-- One Windows 10/11 host computer running SPECRI.
-- One Android phone with current Chrome, or one iPhone/iPad with current Safari.
-- Preferably one additional laptop/desktop with a current Chrome, Edge, Firefox or Safari browser.
-- A normal private Wi-Fi network. Also test any guest Wi-Fi or VLAN where SPECRI is intended to operate.
-- Optional: trusted HTTPS reverse proxy for camera, microphone and screen-capture tests on remote devices.
+## 1. Prepare the Windows host
 
-## Before testing
+1. Install Node.js 22.21+ or 24 LTS.
+2. Connect the host to the target private Wi-Fi or wired LAN.
+3. Run `Start.bat`. The launcher runs `tools/setup-local-tls.ps1`, creates/reuses a host-local root CA, trusts it for the current Windows user and issues a leaf certificate for current private IPv4 addresses.
+4. Record the host's HTTPS app URL, HTTP certificate portal URL and SHA-256 root fingerprint printed in the terminal.
+5. If needed, run `Setup-Firewall.bat` as Administrator on a Private profile. The helper scopes application/portal and optional media ports to `LocalSubnet`.
+6. Keep the terminal open. Do not port-forward any SPECRI port.
 
-1. Install Node.js 22.21+ or 24 LTS on the host.
-2. Start SPECRI with `Start.bat` or `npm start`.
-3. Set the host computer's network profile to Private only when appropriate for that network.
-4. If the direct numeric IPv4 URL times out or is refused, run `Setup-Firewall.bat` on Windows and approve its UAC prompt. It creates a rule only for Private profiles and the local subnet. Do not create a broad Public-profile inbound rule.
-5. Record the LAN IP and port printed by SPECRI. The standard port is TCP `9393`; automatic port fallback may choose another port.
-6. Keep the terminal window open for the entire test.
-7. Do not expose the HTTP listener through router port forwarding.
+## 2. Enroll each client device for HTTPS
 
-## Test A — reachability from a separate device
+1. Connect the phone/tablet to the same trusted Wi-Fi network. Disable mobile data temporarily for a Wi-Fi-only test.
+2. Scan the certificate setup QR from Dashboard → View network links, or type the host's setup URL (normally `http://<HOST-LAN-IP>:9394/`).
+3. Download `SPECRI-LAN-Root-CA.cer`. Compare the portal's SHA-256 fingerprint with the value printed on the Windows host. Do not install if they differ.
+4. Install as a user CA certificate on Android. On iOS, install the profile and then explicitly enable full trust in Certificate Trust Settings. Device management policies may restrict user CAs.
+5. Close/reopen the browser, then visit the numeric HTTPS app URL (normally `https://<HOST-LAN-IP>:9393/`).
+6. Open `/lan-check.html` and record whether the page reports secure context and media API availability.
 
-On the phone/tablet/laptop, disable mobile data temporarily where practical so the test uses Wi-Fi only. Connect it to the same SSID as the SPECRI host.
+## 3. Distinguish connection failures
 
-Open the QR code in Dashboard → View network links, or type the numeric **Direct Wi-Fi / LAN IPv4** address printed by SPECRI in the device browser: `http://<HOST-LAN-IP>:9393/lan-check.html`. If SPECRI printed a different fallback port, use that actual port instead of `9393`.
+| Symptom | Likely area | Next check |
+|---|---|---|
+| `DNS_PROBE_FINISHED_NXDOMAIN` | Hostname lookup | Use the numeric IP; do not type `.local` |
+| Certificate / privacy warning | Certificate trust or SAN | Verify SHA-256 fingerprint, install/trust CA, restart browser, ensure IP is in certificate |
+| `ERR_CONNECTION_TIMED_OUT` | Firewall / routing / AP isolation | Verify host port, Private firewall profile, same subnet, client isolation, VLAN ACL |
+| `ERR_CONNECTION_REFUSED` | Server/port | Confirm `Start.bat` is still running and use the actual printed port |
+| Page loads but `isSecureContext` is false | CA trust or browser policy | Inspect device trust settings and browser certificate details |
+| SSE updates stop after phone sleeps | Mobile OS suspension | Return to tab; confirm state refresh and stream reconnect; capture logs |
+| WebRTC fails but app/chat works | UDP/ICE/firewall/media | Check SFU/P2P mode, host candidates, UDP range, TCP 7881, AP isolation, browser permissions |
 
-SPECRI disables `.local` mDNS advertisement by default. Use the numeric IPv4 URL or QR code. If a numeric IPv4 URL still shows `DNS_PROBE_FINISHED_NXDOMAIN`, check the URL carefully: a numeric IPv4 URL does not require DNS and should not produce an NXDOMAIN hostname error. A timeout/refused error instead points to firewall, server binding or network isolation.
+## 4. End-to-end collaboration and mobile sleep/wake
 
-The diagnostics page checks:
+1. Create a temporary classroom on the host.
+2. Join from the phone over HTTPS and verify participant count.
+3. Send messages in both directions; test reactions, notes and markers.
+4. Put the phone to sleep or background the tab for 1–5 minutes. Send a message from the host while the phone is suspended.
+5. Resume the phone. Verify that SPECRI refreshes the room state and the SSE stream reconnects; check whether missed content appears in the current room snapshot.
+6. Repeat with screen lock, tab switching, browser reload and Wi-Fi off/on. Record time to recover and whether the participant presence was temporarily removed due to TTL.
+7. Test a Wi-Fi roam between access points if applicable.
 
-- Whether this device can fetch `/api/health` from the host.
-- Approximate one-request round-trip latency.
-- Whether the page is running in a secure browser context.
-- Whether camera/microphone/display-capture APIs are exposed by the browser (without requesting permissions).
-- Whether browser local storage is writable.
-- The device browser and viewport dimensions.
+SSE and timers are under mobile OS scheduling control. SPECRI attempts recovery on `visibilitychange`, `pageshow` and `online`, but does not promise uninterrupted background notifications.
 
-A PASS on this page only proves that this device can reach the host's health endpoint. It does not prove that room joining, SSE, WebRTC or media quality works.
+## 5. Media checks
 
-## Test B — end-to-end room and realtime communication
+### Peer-to-peer fallback
 
-1. On the host browser, sign into the SPECRI administrator dashboard.
-2. Create a temporary classroom room. Add a room password for this test if you want to verify protected joins.
-3. Open the room invitation URL on the phone/tablet. Enter a display name and room password if required.
-4. Confirm the new participant appears in the host participant list and the room count increases.
-5. Send a chat message from the phone and confirm it appears on the host.
-6. Send a chat message from the host and confirm it appears on the phone.
-7. Add a reaction and marker from each side where the UI permits.
-8. Edit shared notes from one device and confirm the update appears on the other.
-9. Leave and rejoin the room. Confirm participant presence updates without requiring a server restart.
-10. End the room from the host and confirm the participant device receives the room-closed state and cannot continue using the old room token.
-11. Repeat with a second physical participant device if possible.
+With the SFU disabled, use no more than six participants. Verify microphone, camera and screen share only on browsers that expose the corresponding API. Record permission prompts, track start/stop, audio playback, latency and failure messages.
 
-## Test C — media permissions (trusted HTTPS required for remote devices)
+### LiveKit SFU mode
 
-The current built-in server uses HTTP by default. On remote LAN devices, browser camera, microphone and screen-capture APIs may be unavailable or blocked unless the origin is a trusted secure context.
+1. Install Docker Desktop 4.34+ and enable host networking; run `tools/install-livekit-sfu.ps1`.
+2. Restart SPECRI and confirm `/api/bootstrap` reports `livekit-sfu`. Verify the `specri-livekit` container is healthy.
+3. Run `Setup-Firewall.bat` on a Private profile. Check UDP `50000–60000` and TCP `7881` are reachable within the LAN. Keep TCP `7880` host-local; client signaling must use WSS through SPECRI HTTPS.
+4. Join with 8 participants and publish one screen share plus optional audio. Verify that clients receive tracks through the SFU rather than peer-mesh fan-out.
+5. Scale gradually (e.g. 8, 20, 30, 50 viewers) while recording CPU, memory, NIC throughput, packet loss, jitter, frame rate and glass-to-glass latency. Stop when the chosen quality target is missed.
+6. Test network interruptions and client reconnect.
 
-1. Configure a trusted HTTPS reverse proxy in front of SPECRI using a certificate trusted by the participant devices.
-2. Configure `SPECRI_TRUST_PROXY=1` and `SPECRI_COOKIE_SECURE=1` only when the proxy is trusted and overwrites forwarded protocol headers.
-3. Verify the proxy preserves SSE streaming for `/api/room/events` and disables buffering for that path.
-4. Join a room from the host and remote device.
-5. Test microphone, camera and screen sharing with explicit user permission.
-6. Verify the browser displays the correct sharing state, remote video/screen content and stop-sharing behavior.
-7. Test reconnect after switching Wi-Fi or briefly suspending the device.
+Do not jump directly to 1,000 viewers without a capacity model. A LiveKit room must fit on a single media node; adding nodes alone does not split one room. Use presenter-led publishing and keep viewer microphones/cameras off for a classroom broadcast.
 
-The current peer-to-peer mesh supports only small rooms (up to six participants) and uses no configured STUN/TURN servers in this demo. Do not use this test as evidence of large-class media support.
+## 6. Network isolation / access-point checks
 
-## Test D — network isolation and firewall scenarios
+Test the target Wi-Fi with at least these cases: standard private SSID, guest SSID, AP/client isolation enabled/disabled, VLAN separation if used, Windows firewall Private profile, and any VPN active/inactive. Numeric IP addressing bypasses DNS/mDNS but not routing/firewall/AP policy. If cross-subnet traffic is required, plan routing and TURN explicitly; the included local profile does not configure TURN.
 
-Run each scenario separately and record the result:
+## 7. Evidence to keep
 
-- Standard private Wi-Fi, host and participant on the same subnet.
-- Guest Wi-Fi with client isolation enabled (expect a connection failure if isolation blocks peers).
-- Different VLANs/subnets (expect success only when the network administrator permits the relevant route and TCP port).
-- Windows Firewall Private profile allowed, then denied (confirm behavior matches the rule).
-- mDNS disabled, unavailable on the phone/browser, or multicast blocked (use the Direct LAN IP; `DNS_PROBE_FINISHED_NXDOMAIN` indicates this hostname-resolution case).
-- Wired host with Wi-Fi participant, where supported by the router/switch policy.
-
-## Results record
-
-Copy this table into the test report and fill it with real observations. Do not mark a test as passed based only on a simulated or same-machine test.
-
-| Field | Value |
-|---|---|
-| Test date and time | Not recorded |
-| SPECRI commit/version | 2.19.4 or the exact commit under test |
-| Host OS and version | Not recorded |
-| Host Node.js version | Not recorded |
-| Router/access point model and firmware | Not recorded |
-| Wi-Fi band / SSID type (private or guest) | Not recorded |
-| Host LAN IP / port | Not recorded |
-| Participant device and OS | Not recorded |
-| Browser and version | Not recorded |
-| `/lan-check.html` result | Not recorded |
-| Participant join result | Not recorded |
-| Bidirectional chat result | Not recorded |
-| Notes / reactions / markers result | Not recorded |
-| Room close / token invalidation result | Not recorded |
-| HTTPS media result, if tested | Not recorded |
-| Firewall / isolation / mDNS observations | Not recorded |
-| Sanitized screenshots/logs reference | Not recorded |
-
-## Privacy and safety
-
-Do not attach administrator configuration files, TOTP secrets, recovery codes, passwords, cookies, room tokens or private participant content to the report. Use a disposable test account and temporary test room where possible. Remove any test data after completion.
-
-
-## Interpreting the browser error
-
-- `DNS_PROBE_FINISHED_NXDOMAIN`: the browser tried to resolve a hostname. Check that the URL is a numeric address (for example `http://192.168.1.25:9393`) and not `specri.local`.
-- `ERR_CONNECTION_TIMED_OUT`: the IP was selected but the TCP connection did not complete. Check Windows Firewall, router client isolation, VLANs and that SPECRI is still running.
-- `ERR_CONNECTION_REFUSED`: the host was reachable but nothing accepted the selected port, or SPECRI is listening on a different fallback port. Use the port printed in the host terminal.
-- `ERR_ADDRESS_UNREACHABLE`: the device has no route to that LAN address or is on a different/isolated network.
-
-For an actual phone test, capture the exact URL type (hostname vs numeric IP), the browser error, host IP/port, active Windows network profile and Wi-Fi SSID type (private vs guest). Do not share passwords, TOTP data, cookies or recovery codes.
+Record device model, OS/browser versions, host CPU/RAM/NIC, Wi-Fi/AP make/model/firmware, subnet/VLAN, SPECRI version, LiveKit image/SDK versions, media settings, timestamps, exact URLs (redact public IPs if reports are shared), browser console output with tokens/cookies removed, server logs with secrets redacted, and measurable results. Do not commit certificates, private keys, `.env`, passwords, TOTP secrets, recovery codes, room tokens or participant personal data.

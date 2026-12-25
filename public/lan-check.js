@@ -39,7 +39,7 @@ async function runChecks() {
     const elapsed = Math.round(performance.now() - start);
     const health = await response.json();
     if (response.ok && health.appName === 'SPECRI' && health.status === 'ok') {
-      setResult('health', 'pass', `Connected to ${health.appName} on port ${health.port}. The page is being served by the SPECRI host.`);
+      setResult('health', 'pass', `Connected to ${health.appName} over ${String(health.protocol || 'unknown').toUpperCase()} on port ${health.port}. Configured media mode: ${health.mediaMode || 'unknown'}. A successful room join is needed to confirm live SFU connectivity.`);
       count('pass');
       setResult('latency', elapsed < 150 ? 'pass' : 'warn', `${elapsed} ms round-trip to the host health endpoint. This is a single request, not a bandwidth or media-quality benchmark.`);
       count(elapsed < 150 ? 'pass' : 'warn');
@@ -60,14 +60,14 @@ async function runChecks() {
   const secureState = secure ? 'pass' : 'warn';
   setResult('secure', secureState, secure
     ? 'This origin is a secure context. Browser media APIs can be available if permissions and device policies allow them.'
-    : 'This page is using an insecure HTTP origin on a remote device. Camera, microphone and screen capture are restricted in many browsers; use trusted HTTPS for media testing.');
+    : 'This page is using an insecure HTTP origin on a remote device. Install and trust the SPECRI root certificate from the onboarding portal, then reopen the HTTPS URL before media testing.');
   count(secureState);
 
   const hasMediaDevices = Boolean(navigator.mediaDevices);
   const hasCameraMic = Boolean(navigator.mediaDevices?.getUserMedia);
   const hasDisplayCapture = Boolean(navigator.mediaDevices?.getDisplayMedia);
   const mediaState = hasCameraMic && hasDisplayCapture ? 'pass' : 'warn';
-  setResult('media', mediaState, `mediaDevices: ${hasMediaDevices ? 'available' : 'unavailable'}; camera/microphone API: ${hasCameraMic ? 'available' : 'unavailable'}; screen-capture API: ${hasDisplayCapture ? 'available' : 'unavailable'}. No permissions were requested and no media stream was started.`);
+  setResult('media', mediaState, `mediaDevices: ${hasMediaDevices ? 'available' : 'unavailable'}; camera/microphone API: ${hasCameraMic ? 'available' : 'unavailable'}; screen-capture API: ${hasDisplayCapture ? 'available' : 'unavailable'}; network info: ${navigator.connection ? `${navigator.connection.effectiveType || 'unknown'}, RTT ${navigator.connection.rtt ?? 'n/a'}ms, downlink ${navigator.connection.downlink ?? 'n/a'}Mbps` : 'not exposed'}. No permissions were requested and no stream was started.`);
   count(mediaState);
 
   try {
