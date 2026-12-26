@@ -96,6 +96,7 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
       NO_OPEN: '1',
       SPECRI_DATA_DIR: '',
       XDG_DATA_HOME: dataHome,
+      LOCALAPPDATA: dataHome,
       SPECRI_MDNS: '0',
       SPECRI_HTTPS: '0',
       SPECRI_LIVEKIT_ENABLED: '0',
@@ -288,7 +289,7 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
   let restartOutput = '';
   const restartChild = spawn(process.execPath, [SERVER_PATH], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome, LOCALAPPDATA: dataHome },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   restartChild.stdout.setEncoding('utf8');
@@ -370,12 +371,41 @@ test('SPECRI server, authentication, room APIs, SSE and static files', async (t)
 
   const state = await fetch(`${baseUrl}/api/room/state`, { headers: { 'X-Room-Token': participantRoomToken } });
   assert.equal(state.status, 200);
-  assert.equal((await state.json()).participantTotal, 2);
+  const roomStatePayload = await state.json();
+  assert.equal(roomStatePayload.participantTotal, 2);
+  assert.equal(roomStatePayload.self.mediaState.microphone, false);
+  assert.equal(roomStatePayload.participants.find((person) => person.id === joined.participantId).mediaState.camera, false);
 
   const eventStream = await fetch(`${baseUrl}/api/room/events`, { headers: { 'X-Room-Token': participantRoomToken, Accept: 'text/event-stream' } });
   assert.equal(eventStream.status, 200);
   eventReader = eventStream.body.getReader();
   await readUntil(eventReader, 'realtime stream connected');
+
+  const mediaStateResponse = await fetch(`${baseUrl}/api/room/media-state`, {
+    ...json({ source: 'microphone', active: true }),
+    headers: { 'Content-Type': 'application/json', Origin: origin, 'X-Room-Token': participantRoomToken },
+  });
+  assert.equal(mediaStateResponse.status, 200);
+  const mediaStatePayload = await mediaStateResponse.json();
+  assert.equal(mediaStatePayload.participant.mediaState.microphone, true);
+  const mediaStateFrame = await readUntil(eventReader, 'event: media-state');
+  assert.match(mediaStateFrame, /"microphone":true/);
+
+  const invalidMediaState = await fetch(`${baseUrl}/api/room/media-state`, {
+    ...json({ source: 'admin', active: true }),
+    headers: { 'Content-Type': 'application/json', Origin: origin, 'X-Room-Token': participantRoomToken },
+  });
+  assert.equal(invalidMediaState.status, 400);
+
+  const reactionResponse = await fetch(`${baseUrl}/api/room/react`, {
+    ...json({ reaction: '👏' }),
+    headers: { 'Content-Type': 'application/json', Origin: origin, 'X-Room-Token': participantRoomToken },
+  });
+  assert.equal(reactionResponse.status, 201);
+  const reactionFrame = await readUntil(eventReader, 'event: reaction');
+  assert.match(reactionFrame, /👏/);
+  const roomAfterReaction = await fetch(`${baseUrl}/api/room/state`, { headers: { 'X-Room-Token': participantRoomToken } }).then((response) => response.json());
+  assert.equal(roomAfterReaction.messages.some((message) => message.kind === 'reaction'), false, 'reactions must not be stored in chat history');
 
   const chat = await fetch(`${baseUrl}/api/room/chat`, {
     ...json({ text: '<img src=x onerror=alert(1)>' }),
@@ -717,7 +747,8 @@ test('SPECRI issues signed LiveKit tokens only to admitted room participants whe
   });
   assert.equal(hostMedia.status, 200);
   const hostMediaPayload = await hostMedia.json();
-  assert.equal(hostMediaPayload.canPublish, true, 'the classroom host is allowed to publish screen/audio/video');
+  assert.equal(hostMediaPayload.canPublish, true, 'the classroom host is allowed to publish media');
+  assert.equal(hostMediaPayload.canPublishScreen, true, 'the classroom host may share the screen');
   const hostClaims = JSON.parse(Buffer.from(hostMediaPayload.token.split('.')[1], 'base64url').toString('utf8'));
   assert.equal(hostClaims.video.canPublish, true);
   const joined = await fetch(`${baseUrl}/api/join`, {
@@ -744,8 +775,11 @@ test('SPECRI issues signed LiveKit tokens only to admitted room participants whe
   assert.equal(payload.sub, participant.participantId);
   assert.equal(payload.video.roomJoin, true);
   assert.equal(payload.video.room, `specri-${roomInfo.room.id}`);
-  assert.equal(payload.video.canPublish, false, 'a classroom participant is subscribed as a viewer, not an automatic publisher');
-  assert.equal(media.canPublish, false);
+  assert.equal(payload.video.canPublish, true, 'classroom participants may publish the sources explicitly allowed below');
+  assert.deepEqual(payload.video.canPublishSources, ['microphone', 'camera'], 'classroom participants can publish microphone and camera, but not screen sharing');
+  assert.equal(media.canPublishAudio, true);
+  assert.equal(media.canPublishCamera, true);
+  assert.equal(media.canPublishScreen, false);
   assert.ok(payload.exp > Math.floor(Date.now() / 1000));
 });
 
@@ -774,7 +808,7 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
   let output = '';
   const child = spawn(process.execPath, [path.join(projectSrc, 'server.js')], {
     cwd: temporaryRoot,
-    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome },
+    env: { ...process.env, PORT: '0', NO_OPEN: '1', SPECRI_MDNS: '0', SPECRI_HTTPS: '0', SPECRI_LIVEKIT_ENABLED: '0', SPECRI_DATA_DIR: '', XDG_DATA_HOME: dataHome, LOCALAPPDATA: dataHome },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.setEncoding('utf8');
@@ -812,7 +846,7 @@ test('SPECRI migrates a legacy in-project admin password into the persistent hos
   assert.equal(enrollment.status, 200, 'legacy account should be able to resume authenticator enrollment');
 });
 
-test('SPECRI handles SIGTERM and exits cleanly', async (t) => {
+test('SPECRI handles graceful shutdown through IPC and exits cleanly', async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'specri-shutdown-data-'));
   let output = '';
   const child = spawn(process.execPath, [SERVER_PATH], {
@@ -825,8 +859,9 @@ test('SPECRI handles SIGTERM and exits cleanly', async (t) => {
       SPECRI_MDNS: '0',
       SPECRI_HTTPS: '0',
       SPECRI_LIVEKIT_ENABLED: '0',
+      SPECRI_TEST_SHUTDOWN_IPC: '1',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
@@ -835,7 +870,7 @@ test('SPECRI handles SIGTERM and exits cleanly', async (t) => {
 
   t.after(() => fs.rmSync(dataDirectory, { recursive: true, force: true }));
   await waitForServer(child, () => output);
-  child.kill('SIGTERM');
+  child.send({ type: 'specri-test-shutdown' });
   const exitCode = await Promise.race([
     new Promise((resolve) => child.once('exit', resolve)),
     new Promise((_, reject) => setTimeout(() => reject(new Error(`Server did not stop cleanly. Output: ${output}`)), 5_000)),

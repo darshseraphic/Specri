@@ -7,7 +7,7 @@ $deployPath = Join-Path $projectRoot 'deploy'
 $publicVendor = Join-Path $projectRoot 'public\vendor'
 New-Item -ItemType Directory -Force -Path $deployPath, $publicVendor | Out-Null
 
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Node.js/npm is required. Install Node.js 22.21+ or 24 LTS first.' }
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Node.js/npm is required. Install Node.js 22.22+ or 24 LTS first.' }
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker Desktop is required for the optional SFU. Install Docker Desktop and enable host networking (Docker Desktop 4.34+).' }
 $dockerVersion = docker info --format '{{.ServerVersion}}' 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $dockerVersion) { throw 'Docker Desktop is not running. Start it, enable host networking (Docker Desktop 4.34+), then rerun this installer.' }

@@ -6,7 +6,7 @@ Thank you for considering a contribution. SPECRI is an early-stage, local-first 
 
 ## Before you start
 
-- Use Node.js 22.21 or newer.
+- Use Node.js 22.22 or newer.
 - Read [`README.md`](README.md), [`GUIDE.md`](GUIDE.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md) and [`docs/SCALING.md`](docs/SCALING.md).
 - For networking or deployment changes, also read [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 - For test expectations, read [`docs/TESTING.md`](docs/TESTING.md).
@@ -110,7 +110,7 @@ For security vulnerabilities, do not open a public issue. Follow [`SECURITY.md`]
 
 ## Testing transport and media changes
 
-- Run the standard checks with Node.js 22.21+ or 24 LTS: `npm ci`, `npm run check`, `npm test`, `npm run audit`.
+- Run the standard checks with Node.js 22.22+ or 24 LTS: `npm ci`, `npm run check`, `npm test`, `npm run audit`.
 - Do not commit `.env`, host data, certificates, private keys, password files, LiveKit server config, generated SDK bundles or test participant exports.
 - Changes to local HTTPS provisioning must be exercised by the Windows `windows-local-tls` CI job and then checked on supported client devices using [`docs/REAL_DEVICE_LAN_TESTING.md`](docs/REAL_DEVICE_LAN_TESTING.md).
 - Changes to the optional LiveKit integration must include token/grant tests and signaling-proxy tests. End-to-end media changes also require running the self-hosted SFU and recording the host/network/media profile; synthetic tests are not a media-capacity benchmark.

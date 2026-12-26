@@ -32,7 +32,7 @@ The review did not include a review of an actual public deployment, router firmw
 | Windows firewall / real phones | Not tested | Requires access to the deployment LAN and physical devices. |
 | Independent penetration test | Not performed | Must be commissioned from a qualified independent assessor. |
 
-The review runtime was Node.js 22.16.0, while `package.json` requires Node.js `>=22.21.0`. Functional checks passed, but a supported-runtime validation on Node.js 22.21+ or 24 LTS remains required.
+The review was executed on Node.js 22.16.0, below the manifest minimum at the time (`>=22.21.0`). The current manifest minimum is Node.js `>=22.22.0`. Functional checks passed, but a supported-runtime validation on Node.js 22.22+ or 24 LTS remains required.
 
 ## Positive controls observed
 
@@ -120,7 +120,7 @@ Before a production claim, at minimum:
 - Diagnostic and load-test additions: SPECRI 2.19.2.
 - Review date: 2026-12-25.
 - Reviewer type: Internal code-assisted review; not independent.
-- Reproduce automated checks with `npm ci`, `npm run check`, `npm test` and `npm run audit` on Node.js 22.21+ or 24 LTS.
+- Reproduce automated checks with `npm ci`, `npm run check`, `npm test` and `npm run audit` on Node.js 22.22+ or 24 LTS.
 
 ## Follow-up: v2.20.0 transport and media changes
 

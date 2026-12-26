@@ -51,6 +51,8 @@ Use the numeric LAN IPv4 address printed by the host; do not depend on `specri.l
 - Certificate/privacy warning: check the CA installation and full-trust settings; make sure the IP is part of the server certificate SAN.
 - Timeout: check Windows Private-profile firewall rules, same-subnet routing, guest Wi-Fi and AP/client isolation.
 - Page loads but camera/microphone controls fail: confirm the page is HTTPS and `window.isSecureContext` is `true`, then check browser permissions and device support.
+- Meeting theme does not match Home: use the theme button immediately left of **Share invite**; confirm both tabs are on the same browser origin and that site storage is enabled for the saved `specri_theme` preference.
+- Shared-canvas empty state is not centered: hard-refresh the page with `Ctrl+Shift+R` so the browser loads the current versioned CSS asset.
 - No media in a room with more than six participants: peer-to-peer fallback is intentionally limited to six; install and start the optional LiveKit SFU.
 - LiveKit cannot connect: verify Docker Desktop host networking, `specri-livekit` container health, TCP 7881 and UDP 50000–60000 reachability, and that the local SDK bundle is installed.
 - Phone updates stop after sleep: return to SPECRI; it refreshes room state and reconnects SSE on resume. Uninterrupted mobile background delivery is not guaranteed.

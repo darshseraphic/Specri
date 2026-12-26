@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f5f5f7">
+  <link rel="stylesheet" href="public/styles.css?v=2.22.5">
+  <title>SPECRI · Meeting layout preview</title>
+  <style>
+    body { margin: 0; }
+    .preview-stage-screen { position:absolute; inset:0; display:grid; place-items:center; background:linear-gradient(145deg,#edf1f7,#d9e3f1); color:#26364b; }
+    .preview-document { width:min(58%,560px); padding:26px; border-radius:12px; background:#fff; box-shadow:0 14px 45px #1d355322; }
+    .preview-document .eyebrow { color:#6781a3; }
+    .preview-document h2 { margin:12px 0 8px; font-size:clamp(18px,2.5vw,30px); }
+    .preview-document p { color:#69788b; font-size:12px; line-height:1.6; }
+    .preview-bars { display:grid; gap:7px; margin-top:18px; }
+    .preview-bars i { display:block; height:8px; border-radius:9px; background:#e4eaf2; }
+    .preview-bars i:nth-child(2) { width:83%; }
+    .preview-bars i:nth-child(3) { width:65%; }
+    .preview-screen-label { position:absolute; left:14px; bottom:14px; padding:7px 10px; border-radius:8px; background:#202124df; color:#fff; font-size:10px; }
+    .sample-person { position:relative; display:grid; place-items:center; min-height:85px; border-radius:9px; background:linear-gradient(145deg,#5b687c,#303944); color:#fff; font-weight:750; font-size:20px; }
+    .sample-person small { position:absolute; left:7px; bottom:6px; font-size:9px; font-weight:600; }
+    .sample-person.speaking { outline:2px solid #34a853; outline-offset:-2px; }
+    .sample-person.speaking:after { content:'Speaking'; position:absolute; top:6px; right:6px; padding:3px 6px; border-radius:999px; background:#188038; font-size:8px; }
+  </style>
+</head>
+<body>
+<div class="room-shell has-active-presentation">
+  <header class="room-topbar">
+    <div class="room-top-left"><div class="brand"><img class="brand-logo" src="public/assets/specri-mark.png" alt=""><div><div class="brand-name">SPECRI</div></div></div><div class="room-session-title"><strong>Product planning · Weekly sync</strong><span>TEAM ROOM · CODE Q7M2KD</span></div></div>
+    <div class="room-top-right"><span class="room-live"><i class="dot dot-live"></i> LIVE ON LAN</span><button class="btn theme-toggle" type="button" title="Theme: Light (click to change)" aria-label="Theme: Light. Click to change theme."><svg class="icon theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2.5 12h2m15 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></button><button class="btn btn-sm">↗ Share invite</button><button class="btn btn-danger btn-sm">Leave</button><button class="btn btn-sm fullscreen-toggle" title="Enter full screen" aria-label="Enter full screen">⛶</button></div>
+  </header>
+  <div class="room-layout">
+    <main class="room-main">
+      <div class="meeting-canvas">
+        <section class="meeting-primary">
+          <div class="stage-toolbar"><div class="stage-toolbar-left"><div><h2>Shared workspace</h2><p>Avery Lee is sharing their screen.</p></div></div><div class="stage-actions"><button class="btn btn-sm">−</button><button class="btn btn-sm">＋</button></div></div>
+          <section class="stage"><div class="stage-grid"></div><div class="stage-empty"><div class="stage-empty-icon"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M8 9l2.5 2.5L15.5 7"/></svg></div><span class="eyebrow">The shared canvas</span><h3>Your room is ready.</h3><p>Share your screen when you are ready. Everyone in this session will be able to view it.</p><button class="btn btn-primary" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15V3m0 0L7 8m5-5 5 5" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg> Share your screen</button></div></section>
+          <section class="speaker-gallery"><div class="participant-gallery-head"><div><h3>Speaking now</h3><p>People currently talking appear below the shared screen.</p></div><span>2 speaking</span></div><div class="participant-video-grid speaker-video-grid"><div class="sample-person speaking">JM<small>Jordan Miller</small></div><div class="sample-person speaking">SK<small>Sam Kim</small></div></div></section>
+        </section>
+        <section class="participant-gallery" aria-label="Meeting side panel">
+          <div class="presentation-panel-tabs" role="tablist" aria-label="Meeting side panel">
+            <button class="presentation-panel-tab active" id="preview-users-tab" type="button" role="tab" aria-selected="true" aria-controls="preview-users">Users <span>6</span></button>
+            <button class="presentation-panel-tab" id="preview-chat-tab" type="button" role="tab" aria-selected="false" aria-controls="preview-chat">Chat</button>
+          </div>
+          <section class="presentation-panel-view presentation-panel-users active" id="preview-users" role="tabpanel" aria-labelledby="preview-users-tab">
+            <div class="participant-gallery-head"><div><h3>Other participants</h3><p>Everyone not currently speaking.</p></div><span>3 on side</span></div>
+            <div class="participant-video-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div class="sample-person">RT<small>Riley Taylor</small></div><div class="sample-person">MP<small>Morgan Patel</small></div><div class="sample-person">AL<small>Alex Lin</small></div></div>
+          </section>
+          <section class="presentation-panel-view presentation-chat-panel" id="preview-chat" role="tabpanel" aria-labelledby="preview-chat-tab" hidden>
+            <div class="side-panel-head"><h3>In-call chat</h3><span>Everyone</span></div>
+            <div class="chat-thread presentation-chat-thread">
+              <div class="chat-message"><div class="person-avatar">JM</div><div class="chat-message-body"><div class="chat-message-head"><strong>Jordan Miller</strong><time>10:42 AM</time></div><div class="chat-message-text">The new layout looks good. I'll share the notes after the call.</div></div></div>
+              <div class="chat-message"><div class="person-avatar">SK</div><div class="chat-message-body"><div class="chat-message-head"><strong>Sam Kim</strong><time>10:43 AM</time></div><div class="chat-message-text">Thanks! The revised timeline is on slide three.</div></div></div>
+            </div>
+            <form class="chat-form presentation-chat-form" id="preview-chat-form"><div class="chat-compose"><textarea class="chat-input" rows="1" placeholder="Message everyone…" aria-label="Write a message"></textarea><button class="send-button" type="submit" aria-label="Send message">➤</button></div><div class="chat-hint">Enter to send · Shift + Enter for a new line</div></form>
+          </section>
+        </section>
+      </div>
+      <div class="room-controls"><div class="control-group"><button class="control-button">🎙<span>Mic</span></button><button class="control-button">▣<span>Camera</span></button><button class="control-button active">▣<span>Sharing</span></button></div><div class="control-group"><button class="control-button reaction-control">👏</button><button class="control-button reaction-control">👍</button><button class="control-button reaction-control">❤️</button><button class="control-button reaction-control">😂</button><button class="control-button" id="raise-hand">✋<span>Raise hand</span></button></div></div>
+    </main>
+  </div>
+</div>
+<script>
+  const previewTabs = [...document.querySelectorAll('.presentation-panel-tab')];
+  const previewPanels = [...document.querySelectorAll('#preview-users, #preview-chat')];
+  previewTabs.forEach((tab) => tab.addEventListener('click', () => {
+    const chatSelected = tab.id === 'preview-chat-tab';
+    previewTabs.forEach((item) => {
+      const active = item === tab;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', String(active));
+    });
+    previewPanels.forEach((panel) => {
+      panel.hidden = panel.id === (chatSelected ? 'preview-users' : 'preview-chat');
+      panel.classList.toggle('active', !panel.hidden);
+    });
+  }));
+  document.querySelector('#preview-chat-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = event.currentTarget.querySelector('textarea');
+    if (input.value.trim()) {
+      const row = document.createElement('div');
+      row.className = 'chat-event';
+      row.textContent = 'You · ' + input.value.trim();
+      document.querySelector('#preview-chat .chat-thread').appendChild(row);
+      input.value = '';
+    }
+  });
+</script>
+</body>
+</html>

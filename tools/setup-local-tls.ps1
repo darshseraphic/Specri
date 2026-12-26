@@ -1,37 +1,141 @@
-# SPECRI local TLS bootstrap. Creates a host-local CA and a LAN server certificate.
-# Copyright (C) 2026 darshseraphic — SPDX-License-Identifier: AGPL-3.0-only
+# SPECRI local TLS bootstrap for Windows.
+# Creates/reuses a host-local CA and a LAN HTTPS server certificate.
+# Copyright (C) 2026 darshseraphic
+# SPDX-License-Identifier: AGPL-3.0-only
+
 $ErrorActionPreference = 'Stop'
 
-$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
-$dataDirectory = Join-Path $localAppData 'SPECRI\data'
-$envFile = Join-Path $projectRoot '.env'
-$httpsSetting = $env:SPECRI_HTTPS
-if (-not $httpsSetting -and (Test-Path $envFile)) {
-    $httpsLine = Get-Content $envFile | Where-Object { $_ -match '^\s*SPECRI_HTTPS\s*=' } | Select-Object -Last 1
-    if ($httpsLine) { $httpsSetting = ($httpsLine -split '=', 2)[1].Trim().Trim('"').Trim("'") }
+function Get-SpecriDataDirectory {
+    $localAppData = if ($env:LOCALAPPDATA) {
+        $env:LOCALAPPDATA
+    } else {
+        Join-Path $HOME 'AppData\Local'
+    }
+
+    $directory = Join-Path $localAppData 'SPECRI\data'
+    $envFile = Join-Path $projectRoot '.env'
+
+    if (-not $env:SPECRI_DATA_DIR -and (Test-Path -LiteralPath $envFile -PathType Leaf)) {
+        $dataLine = Get-Content -LiteralPath $envFile | Where-Object {
+            $_ -match '^\s*SPECRI_DATA_DIR\s*='
+        } | Select-Object -Last 1
+
+        if ($dataLine) {
+            $configured = ($dataLine -split '=', 2)[1].Trim().Trim('"').Trim("'")
+            if ($configured) {
+                $directory = if ([IO.Path]::IsPathRooted($configured)) {
+                    $configured
+                } else {
+                    Join-Path $projectRoot $configured
+                }
+            }
+        }
+    }
+
+    if ($env:SPECRI_DATA_DIR) {
+        $directory = if ([IO.Path]::IsPathRooted($env:SPECRI_DATA_DIR)) {
+            $env:SPECRI_DATA_DIR
+        } else {
+            Join-Path $projectRoot $env:SPECRI_DATA_DIR
+        }
+    }
+
+    return [IO.Path]::GetFullPath($directory)
 }
-if ($httpsSetting -eq '0') { Write-Host 'SPECRI_HTTPS=0: skipping local TLS setup (development/test mode only).' -ForegroundColor Yellow; exit 0 }
-if (-not $env:SPECRI_DATA_DIR -and (Test-Path $envFile)) {
-    $dataLine = Get-Content $envFile | Where-Object { $_ -match '^\s*SPECRI_DATA_DIR\s*=' } | Select-Object -Last 1
-    if ($dataLine) {
-        $configured = ($dataLine -split '=', 2)[1].Trim().Trim('"').Trim("'")
-        if ($configured) {
-            $dataDirectory = if ([IO.Path]::IsPathRooted($configured)) { $configured } else { Join-Path $projectRoot $configured }
+
+function Test-IsPrivateIPv4 {
+    param([Parameter(Mandatory = $true)][string]$Address)
+
+    $parts = $Address.Split('.')
+    if ($parts.Count -ne 4) { return $false }
+
+    $octets = @()
+    foreach ($part in $parts) {
+        $number = 0
+        if (-not [int]::TryParse($part, [ref]$number) -or $number -lt 0 -or $number -gt 255) {
+            return $false
+        }
+        $octets += $number
+    }
+
+    if ($octets[0] -eq 10) { return $true }
+    if ($octets[0] -eq 192 -and $octets[1] -eq 168) { return $true }
+    if ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31) { return $true }
+    return $false
+}
+
+function Remove-ExistingOutputFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+
+    try {
+        $attributes = [IO.File]::GetAttributes($Path)
+        if (($attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+            [IO.File]::SetAttributes($Path, $attributes -band (-bnot [IO.FileAttributes]::ReadOnly))
+        }
+        [IO.File]::Delete($Path)
+    } catch {
+        throw "Cannot replace existing SPECRI TLS file '$Path'. Close any program using it and check its Windows permissions. Original error: $($_.Exception.Message)"
+    }
+}
+
+function Write-BytesAtomically {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][byte[]]$Bytes
+    )
+
+    $temporaryPath = "$Path.$PID.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllBytes($temporaryPath, $Bytes)
+        Remove-ExistingOutputFile -Path $Path
+        [IO.File]::Move($temporaryPath, $Path)
+    } catch {
+        throw "Could not write SPECRI TLS file '$Path': $($_.Exception.Message)"
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
         }
     }
 }
-if ($env:SPECRI_DATA_DIR) { $dataDirectory = if ([IO.Path]::IsPathRooted($env:SPECRI_DATA_DIR)) { $env:SPECRI_DATA_DIR } else { Join-Path $projectRoot $env:SPECRI_DATA_DIR } }
+
+function Write-TextAtomically {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Text,
+        [ValidateSet('ASCII', 'UTF8')][string]$Encoding = 'UTF8'
+    )
+
+    $encodingObject = if ($Encoding -eq 'ASCII') {
+        [Text.Encoding]::ASCII
+    } else {
+        [System.Text.UTF8Encoding]::new($false)
+    }
+    Write-BytesAtomically -Path $Path -Bytes ($encodingObject.GetBytes($Text))
+}
+
+$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$envFile = Join-Path $projectRoot '.env'
+
+# Respect SPECRI_HTTPS=0 from the process environment or project .env.
+$httpsSetting = $env:SPECRI_HTTPS
+if (-not $httpsSetting -and (Test-Path -LiteralPath $envFile -PathType Leaf)) {
+    $httpsLine = Get-Content -LiteralPath $envFile | Where-Object {
+        $_ -match '^\s*SPECRI_HTTPS\s*='
+    } | Select-Object -Last 1
+    if ($httpsLine) {
+        $httpsSetting = ($httpsLine -split '=', 2)[1].Trim().Trim('"').Trim("'")
+    }
+}
+
+if ($httpsSetting -eq '0') {
+    Write-Host 'SPECRI_HTTPS=0: skipping local TLS setup (development/test mode only).' -ForegroundColor Yellow
+    exit 0
+}
+
+$dataDirectory = Get-SpecriDataDirectory
 $certDirectory = Join-Path $dataDirectory 'certs'
-New-Item -ItemType Directory -Force -Path $certDirectory | Out-Null
-# SPECRI stores account credentials, TOTP secrets and leaf TLS keys under this
-# directory. Restrict it to the current Windows user and LocalSystem.
-$currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$icaclsPath = Join-Path $env:SystemRoot 'System32\icacls.exe'
-& $icaclsPath $dataDirectory /reset /T /C | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Could not reset permissions on SPECRI host data directory: $dataDirectory. Protect this directory manually before continuing." }
-& $icaclsPath $dataDirectory /inheritance:r /grant:r "${currentUser}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' /T /C | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Could not restrict permissions on SPECRI host data directory: $dataDirectory. Protect this directory manually before continuing." }
 $pfxPath = Join-Path $certDirectory 'server.pfx'
 $passwordPath = Join-Path $certDirectory 'server-password.txt'
 $rootPath = Join-Path $certDirectory 'root-ca.cer'
@@ -39,9 +143,29 @@ $rootPemPath = Join-Path $certDirectory 'root-ca.pem'
 $infoPath = Join-Path $certDirectory 'tls-info.json'
 
 Write-Host 'Preparing SPECRI local HTTPS certificate...' -ForegroundColor Cyan
+Write-Host "Host data: $dataDirectory"
+
+# Create directories only when missing. Do not recursively reset or change ACLs.
+try {
+    [IO.Directory]::CreateDirectory($certDirectory) | Out-Null
+} catch {
+    throw "Cannot create or access SPECRI certificate directory '$certDirectory'. Repair that directory's Windows permissions for the current user. Original error: $($_.Exception.Message)"
+}
+
+# Verify actual write access before touching certificate-store entries.
+$writeProbe = Join-Path $certDirectory ".specri-write-test-$PID"
+try {
+    [IO.File]::WriteAllText($writeProbe, 'SPECRI TLS write test', [Text.Encoding]::ASCII)
+} catch {
+    throw "SPECRI cannot write to certificate directory '$certDirectory'. No certificate files were changed. Original error: $($_.Exception.Message)"
+} finally {
+    if (Test-Path -LiteralPath $writeProbe -PathType Leaf) {
+        Remove-Item -LiteralPath $writeProbe -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $rootSubject = 'CN=SPECRI Local Network Root CA'
-$rootCa = Get-ChildItem Cert:\CurrentUser\My | Where-Object {
+$rootCa = Get-ChildItem -Path 'Cert:\CurrentUser\My' | Where-Object {
     $_.Subject -eq $rootSubject -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date).AddDays(30)
 } | Sort-Object NotAfter -Descending | Select-Object -First 1
 
@@ -55,16 +179,26 @@ if (-not $rootCa) {
         -KeyExportPolicy NonExportable `
         -NotAfter (Get-Date).AddYears(8) `
         -TextExtension @('2.5.29.19={critical}{text}ca=TRUE&pathlength=0')
+
     Write-Host 'Created a new SPECRI local certificate authority.' -ForegroundColor Yellow
 }
 
-Export-Certificate -Cert $rootCa -FilePath $rootPath -Type CERT -Force | Out-Null
-$pemBody = [Convert]::ToBase64String($rootCa.RawData, [Base64FormattingOptions]::InsertLineBreaks)
-[IO.File]::WriteAllText($rootPemPath, "-----BEGIN CERTIFICATE-----`n$pemBody`n-----END CERTIFICATE-----`n", [Text.Encoding]::ASCII)
-Import-Certificate -FilePath $rootPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+# Export only the public DER certificate bytes. Never export the CA private key.
+# This avoids Export-Certificate's file-provider path that failed on this host.
+Write-BytesAtomically -Path $rootPath -Bytes $rootCa.RawData
 
-# Include loopback, the mDNS convenience name, the computer hostname, and current
-# private IPv4 addresses so the certificate matches the URL used by each client.
+$pemBody = [Convert]::ToBase64String($rootCa.RawData, [Base64FormattingOptions]::InsertLineBreaks)
+$pemText = "-----BEGIN CERTIFICATE-----`n$pemBody`n-----END CERTIFICATE-----`n"
+Write-TextAtomically -Path $rootPemPath -Text $pemText -Encoding ASCII
+
+# Trust the CA for the current Windows user. This does not install it for all users.
+try {
+    Import-Certificate -FilePath $rootPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+} catch {
+    throw "The public SPECRI root certificate was written, but could not be added to the current user's trusted root store: $($_.Exception.Message)"
+}
+
+# Build certificate SAN entries for loopback, the host name and private LAN IPv4s.
 $sanParts = [System.Collections.Generic.List[string]]::new()
 $sanParts.Add('DNS=localhost')
 $sanParts.Add('DNS=specri.local')
@@ -72,16 +206,26 @@ if ($env:COMPUTERNAME) { $sanParts.Add("DNS=$($env:COMPUTERNAME)") }
 $sanParts.Add('IPAddress=127.0.0.1')
 $sanParts.Add('IPAddress=::1')
 
-$addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
-    $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and
-    ($_.IPAddress -match '^10\.' -or $_.IPAddress -match '^192\.168\.' -or $_.IPAddress -match '^172\.(1[6-9]|2[0-9]|3[0-1])\.' -or $_.IPAddress -match '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.')
-} | Select-Object -ExpandProperty IPAddress -Unique)
+$addresses = @()
+if (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue) {
+    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.IPAddress -and
+            $_.AddressState -ne 'Duplicate' -and
+            -not $_.SkipAsSource -and
+            (Test-IsPrivateIPv4 -Address $_.IPAddress)
+        } |
+        Select-Object -ExpandProperty IPAddress -Unique)
+}
+
 foreach ($address in $addresses) { $sanParts.Add("IPAddress=$address") }
 $sanExtension = '2.5.29.17={text}' + ($sanParts -join '&')
 
-# Remove stale server leaf certificates. The CA remains stable so client devices
-# only need to trust the SPECRI root once; the SAN list is refreshed at every start.
-Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq 'CN=SPECRI LAN HTTPS Server' } | Remove-Item -ErrorAction SilentlyContinue
+# Remove old leaf certificates only; keep the root CA persistent.
+Get-ChildItem -Path 'Cert:\CurrentUser\My' | Where-Object {
+    $_.Subject -eq 'CN=SPECRI LAN HTTPS Server'
+} | Remove-Item -ErrorAction SilentlyContinue
+
 $serverCertificate = New-SelfSignedCertificate `
     -Subject 'CN=SPECRI LAN HTTPS Server' `
     -CertStoreLocation 'Cert:\CurrentUser\My' `
@@ -94,16 +238,26 @@ $serverCertificate = New-SelfSignedCertificate `
     -NotAfter (Get-Date).AddDays(397) `
     -TextExtension @($sanExtension)
 
-# PFX password is an app-local transport secret, protected by the same per-user
-# data-directory ACL as the PFX. It is not a substitute for protecting the host account.
-$password = ([guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N'))
+# Export the server leaf certificate and private key as a password-protected PFX.
+$password = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 $securePassword = ConvertTo-SecureString -String $password -AsPlainText -Force
-Export-PfxCertificate -Cert $serverCertificate -FilePath $pfxPath -Password $securePassword -Force | Out-Null
-[IO.File]::WriteAllText($passwordPath, $password, [Text.Encoding]::ASCII)
+
+Remove-ExistingOutputFile -Path $pfxPath
+try {
+    Export-PfxCertificate -Cert $serverCertificate -FilePath $pfxPath -Password $securePassword -Force | Out-Null
+} catch {
+    throw "Could not export the SPECRI HTTPS server PFX to '$pfxPath': $($_.Exception.Message)"
+}
+
+Write-TextAtomically -Path $passwordPath -Text $password -Encoding ASCII
 
 $sha = [Security.Cryptography.SHA256]::Create()
-try { $fingerprint = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($rootPath)))).Replace('-', ':') }
-finally { $sha.Dispose() }
+try {
+    $fingerprint = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($rootPath)))).Replace('-', ':')
+} finally {
+    $sha.Dispose()
+}
+
 $info = [ordered]@{
     createdAt = (Get-Date).ToUniversalTime().ToString('o')
     rootFingerprintSha256 = $fingerprint
@@ -112,7 +266,7 @@ $info = [ordered]@{
     lanAddresses = $addresses
     dataDirectory = $dataDirectory
 }
-$info | ConvertTo-Json -Depth 4 | Set-Content -Path $infoPath -Encoding UTF8
+Write-TextAtomically -Path $infoPath -Text ($info | ConvertTo-Json -Depth 4) -Encoding UTF8
 
 Write-Host 'HTTPS certificate is ready.' -ForegroundColor Green
 Write-Host "Host data: $dataDirectory"

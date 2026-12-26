@@ -689,10 +689,16 @@ function roomState(room, person) {
   // Avoid shipping/rendering thousands of participant rows to every browser. The UI
   // displays the total and a bounded preview; a paginated directory can be added later.
   const participants = activeParticipants.slice(0, PARTICIPANT_LIST_LIMIT)
-    .map((p) => ({ id: p.id, name: p.name, isHost: p.isHost, joinedAt: p.joinedAt }));
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      isHost: p.isHost,
+      joinedAt: p.joinedAt,
+      mediaState: { microphone: false, camera: false, screen: false, ...(p.mediaState || {}) },
+    }));
   return {
     room: publicRoom(room),
-    self: { id: person.id, name: person.name, isHost: person.isHost },
+    self: { id: person.id, name: person.name, isHost: person.isHost, mediaState: { microphone: false, camera: false, screen: false, ...(person.mediaState || {}) } },
     participantTotal: activeParticipants.length,
     participants,
     participantPreviewLimit: PARTICIPANT_LIST_LIMIT,
@@ -760,7 +766,7 @@ function base64Url(value) {
   return Buffer.from(value).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-function createLiveKitToken({ apiKey, apiSecret, roomName, identity, displayName, metadata, canPublish = true }) {
+function createLiveKitToken({ apiKey, apiSecret, roomName, identity, displayName, metadata, canPublish = true, canPublishSources }) {
   const now = Math.floor(Date.now() / 1000);
   const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = base64Url(JSON.stringify({
@@ -771,7 +777,14 @@ function createLiveKitToken({ apiKey, apiSecret, roomName, identity, displayName
     exp: now + 12 * 60 * 60,
     name: displayName,
     metadata: JSON.stringify(metadata || {}),
-    video: { roomJoin: true, room: roomName, canPublish, canSubscribe: true, canPublishData: true },
+    video: {
+      roomJoin: true,
+      room: roomName,
+      canPublish,
+      ...(Array.isArray(canPublishSources) ? { canPublishSources } : {}),
+      canSubscribe: true,
+      canPublishData: true,
+    },
   }));
   const signingInput = `${header}.${payload}`;
   const signature = crypto.createHmac('sha256', apiSecret).update(signingInput).digest();
@@ -854,7 +867,9 @@ function attachLiveKitWebSocketProxy(targetServer) {
       clientSocket.destroy();
       return;
     }
+    clientSocket.setNoDelay(true);
     const upstream = net.connect({ host: LIVEKIT_HOST, port: LIVEKIT_PORT });
+    upstream.setNoDelay(true);
     upstream.once('connect', () => {
       const headers = { ...req.headers, host: `${LIVEKIT_HOST}:${LIVEKIT_PORT}` };
       const headerText = Object.entries(headers).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`).join('\r\n');
@@ -1186,7 +1201,7 @@ async function handleApi(req, res, url) {
       room.passwordHash = pair.hash;
     }
     const hostToken = token();
-    room.participants.set(hostId, { id: hostId, name: 'Host', isHost: true, joinedAt: Date.now(), lastSeen: Date.now(), token: hostToken });
+    room.participants.set(hostId, { id: hostId, name: 'Host', isHost: true, joinedAt: Date.now(), lastSeen: Date.now(), token: hostToken, mediaState: { microphone: false, camera: false, screen: false } });
     participantTokens.set(hostToken, { roomId, participantId: hostId, isHost: true });
     rooms.set(roomId, room);
     room.messages.push({ id: newId(6), kind: 'system', text: 'The session is live. Share the local link with participants.', createdAt: new Date().toISOString() });
@@ -1215,12 +1230,12 @@ async function handleApi(req, res, url) {
     if (room.participants.size >= MAX_PARTICIPANTS_PER_ROOM) return fail(res, 429, `This room has reached its configured limit of ${MAX_PARTICIPANTS_PER_ROOM} participants.`);
     const id = newId(8);
     const roomToken = token();
-    const participant = { id, name, isHost: false, joinedAt: Date.now(), lastSeen: Date.now(), token: roomToken };
+    const participant = { id, name, isHost: false, joinedAt: Date.now(), lastSeen: Date.now(), token: roomToken, mediaState: { microphone: false, camera: false, screen: false } };
     room.participants.set(id, participant);
     participantTokens.set(roomToken, { roomId: room.id, participantId: id, isHost: false });
     const systemMessage = { id: newId(6), kind: 'system', text: `${name} joined the session.`, createdAt: new Date().toISOString() };
     room.messages.push(systemMessage);
-    broadcastRoomEvent(room, 'participant-joined', { participant: { id, name, isHost: false, joinedAt: participant.joinedAt }, participantCount: room.participants.size });
+    broadcastRoomEvent(room, 'participant-joined', { participant: { id, name, isHost: false, joinedAt: participant.joinedAt, mediaState: participant.mediaState }, participantCount: room.participants.size });
     broadcastRoomEvent(room, 'chat', { message: systemMessage });
     return sendJson(res, 200, { room: publicRoom(room), roomToken, participantId: id });
   }
@@ -1238,29 +1253,53 @@ async function handleApi(req, res, url) {
     if (!LIVEKIT_ENABLED) return sendJson(res, 200, { enabled: false, mediaMode: 'peer-to-peer-up-to-6' });
     if (!LIVEKIT_API_KEY || LIVEKIT_API_SECRET.length < 32) return fail(res, 503, 'The local SFU is enabled but its API key/secret are not configured. Run the SPECRI SFU setup tool.');
     const roomName = `specri-${entry.room.id}`;
-    const canPublish = Boolean(entry.person.isHost || (entry.room.type === 'team' && entry.room.participants.size <= 12));
+    const isHost = Boolean(entry.person.isHost);
+    const canPublishScreen = isHost || (entry.room.type === 'team' && entry.room.participants.size <= 12);
+    // Classroom participants may use their microphone and camera. Only the host
+    // can publish screen-share tracks in a classroom. This lets the app request
+    // microphone permission without granting viewers screen-presentation rights.
+    const canPublishSources = canPublishScreen
+      ? undefined
+      : ['microphone', 'camera'];
     const accessToken = createLiveKitToken({
       apiKey: LIVEKIT_API_KEY,
       apiSecret: LIVEKIT_API_SECRET,
       roomName,
       identity: String(entry.person.id),
       displayName: entry.person.name,
-      metadata: { participantId: entry.person.id, isHost: Boolean(entry.person.isHost) },
-      canPublish,
+      metadata: { participantId: entry.person.id, isHost },
+      canPublish: true,
+      canPublishSources,
     });
-    return sendJson(res, 200, { enabled: true, mediaMode: 'livekit-sfu', url: `wss://${req.headers.host}`, token: accessToken, roomName, canPublish }, { 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, {
+      enabled: true,
+      mediaMode: 'livekit-sfu',
+      url: `wss://${req.headers.host}`,
+      token: accessToken,
+      roomName,
+      canPublish: true,
+      canPublishAudio: true,
+      canPublishCamera: true,
+      canPublishScreen,
+      canPublishSources: canPublishSources || ['microphone', 'camera', 'screen_share', 'screen_share_audio'],
+    }, { 'Cache-Control': 'no-store' });
   }
 
   if (method === 'GET' && route === '/api/room/events') {
     const entry = getParticipant(req);
     if (!entry) return fail(res, 401, 'Your session has expired. Rejoin the room.');
     const room = entry.room;
+    // Disable Nagle buffering on the persistent event stream so small media-state,
+    // reaction and peer-signaling frames are pushed as soon as they are written.
+    res.socket?.setNoDelay(true);
+    res.socket?.setKeepAlive(true, 10_000);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
+    res.flushHeaders?.();
     res.write('retry: 2500\n: Specri realtime stream connected\n\n');
     if (!roomEventStreams.has(room.id)) roomEventStreams.set(room.id, new Set());
     const stream = { res, participantId: entry.person.id };
@@ -1310,12 +1349,41 @@ async function handleApi(req, res, url) {
     const entry = getParticipant(req);
     if (!entry) return fail(res, 401, 'Your session has expired. Rejoin the room.');
     const body = await readJson(req);
-    const reaction = String(body.reaction || '👏').slice(0, 8);
-    const message = { id: newId(6), kind: 'reaction', participantId: entry.person.id, name: entry.person.name, reaction, createdAt: new Date().toISOString() };
-    entry.room.messages.push(message);
-    if (entry.room.messages.length > 200) entry.room.messages.splice(0, entry.room.messages.length - 200);
-    broadcastRoomEvent(entry.room, 'chat', { message });
-    return sendJson(res, 201, { ok: true });
+    const allowedReactions = new Set(['👏', '👍', '❤️', '😂', '🎉', '😮', '🔥', '✋']);
+    const reaction = String(body.reaction || '👏');
+    if (!allowedReactions.has(reaction)) return fail(res, 400, 'Choose a supported room reaction.');
+    const event = {
+      id: newId(6),
+      participantId: entry.person.id,
+      name: entry.person.name,
+      reaction,
+      createdAt: new Date().toISOString(),
+    };
+    // Reactions are ephemeral visual events, not chat messages or room history.
+    broadcastRoomEvent(entry.room, 'reaction', { reaction: event });
+    return sendJson(res, 201, { ok: true, reaction: event });
+  }
+
+  if (method === 'POST' && route === '/api/room/media-state') {
+    const entry = getParticipant(req);
+    if (!entry) return fail(res, 401, 'Your session has expired. Rejoin the room.');
+    const body = await readJson(req);
+    const source = String(body.source || '');
+    const active = body.active === true;
+    if (!['microphone', 'camera', 'screen'].includes(source)) return fail(res, 400, 'Unsupported media source.');
+    if (!entry.person.mediaState) entry.person.mediaState = { microphone: false, camera: false, screen: false };
+    entry.person.mediaState[source] = active;
+    entry.person.mediaState.updatedAt = new Date().toISOString();
+    if (!active) entry.person.mediaState.lastStopped = source;
+    else if (entry.person.mediaState.lastStopped === source) entry.person.mediaState.lastStopped = null;
+    const participant = {
+      id: entry.person.id,
+      name: entry.person.name,
+      isHost: Boolean(entry.person.isHost),
+      mediaState: { ...entry.person.mediaState },
+    };
+    broadcastRoomEvent(entry.room, 'media-state', { participant });
+    return sendJson(res, 200, { ok: true, participant });
   }
 
   if (method === 'POST' && route === '/api/room/notes') {
@@ -1604,3 +1672,14 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// The test runner uses IPC for a deterministic graceful-shutdown check on
+// Windows, where child.kill('SIGTERM') terminates the process rather than
+// delivering a catchable POSIX signal. This path is disabled in normal runs.
+if (process.env.SPECRI_TEST_SHUTDOWN_IPC === '1' && process.connected) {
+  process.on('message', (message) => {
+    if (message && typeof message === 'object' && message.type === 'specri-test-shutdown') {
+      shutdown();
+    }
+  });
+}

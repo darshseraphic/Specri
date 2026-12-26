@@ -1,0 +1,30 @@
+# Copyright (C) 2026 darshseraphic. SPDX-License-Identifier: AGPL-3.0-only
+name: Field Test Kit
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: field-test-kit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check field-test JavaScript syntax
+        run: node --check public/field-test.js
+      - name: Test field-test assets
+        run: node --test tests/field-test-assets.test.js

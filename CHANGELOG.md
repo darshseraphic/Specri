@@ -1,4 +1,106 @@
 # Changelog
+## [2.22.5] - 2026-12-26
+
+### Added
+- Added the Home-style Light/Dark/System theme control to the meeting header immediately to the left of **Share invite**. It cycles the same saved `specri_theme` preference as Home, updates the meeting instantly and continues to synchronize across open tabs.
+- Centered the shared-canvas empty state both horizontally and vertically within the stage, including its screen icon, **The shared canvas** label, room-ready heading, explanation and **Share your screen** action.
+- Kept the theme control compact on narrow mobile screens and retained the room's single-header layout.
+
+### Compatibility and release label
+- The archive/package version is intentionally labeled **2.22.5** as requested. It carries forward the meeting functionality previously present in the supplied 2.23.3 source tree; this release label change is not a rollback of those features.
+- No server endpoints, authentication rules, media permissions, third-party assets or license terms were changed for these UI updates.
+
+## [2.23.3] - 2026-12-26
+
+### Added
+- Added Users and Chat tabs above the participant video grid in the single right-side presentation panel on desktop and mobile.
+- The Users tab keeps the participant grid in the same panel; the Chat tab opens an in-call message thread with a composer so participants can exchange room messages without restoring a second sidebar.
+- Presentation-panel chat shares the room's existing chat history and realtime message relay with the regular Chat panel, keeping messages synchronized for all participants.
+- The panel returns to Users when a new screen share starts, and the participant count updates in the Users tab.
+
+### Compatibility
+- The existing People/Chat/Shared notes panel remains available outside active screen sharing. During a presentation, the single right-side panel provides Users and Chat.
+- The new tab strip adapts to SPECRI's selected Light, Dark or System theme and is available on desktop and mobile layouts.
+
+## [2.23.2] - 2026-12-26
+
+### Changed
+- The live-speaker strip below a presentation now shows a maximum of three current speakers. When more than three participants speak at once, the three most recently active speakers are shown below the shared screen and the remaining participants stay in the right-side grid.
+- Peer-to-peer speaker activity clears from the speaking strip after a short 320 ms release window instead of lingering for over a second. LiveKit mode relies on LiveKit's active-speaker events rather than running a duplicate browser audio analyser for every subscribed audio track.
+- Added a top-right full-screen control for desktop and mobile browsers. It requests browser fullscreen with hidden browser navigation chrome where supported and provides an in-page immersive fallback when the API is unavailable.
+- Disabled TCP Nagle buffering on persistent SSE and LiveKit signaling proxy sockets, enabled keepalive for SSE connections and flushed SSE headers immediately to improve control-event delivery.
+
+### Notes
+- Fullscreen availability is controlled by the browser and device. Browsers that do not expose the Fullscreen API cannot hide their own browser chrome from a web page; the immersive fallback only expands SPECRI within the current viewport.
+- The backend relays room events and WebRTC signaling, not peer-to-peer media packets. Actual media latency still depends on the LAN/Wi-Fi, device load and whether the optional LiveKit SFU is configured. No sub-second media latency is claimed without real-device measurements.
+
+## [2.23.1] - 2026-12-26
+
+### Fixed
+- During screen sharing, remove the separate People/Chat/Shared notes sidebar and expand the meeting canvas to full width, leaving one right-side participant video grid beside the host presentation.
+- Restore the utility sidebar automatically when screen sharing ends.
+
+## [2.23.0] - 2026-12-26
+
+### Changed
+- The meeting room now inherits SPECRI Home's saved light, dark or system theme, including live theme changes from another open tab.
+- During a presentation, people currently speaking appear in a strip below the shared screen while other participants remain visible in a compact video grid on the right. On narrow screens, the layout stacks into a readable mobile column.
+- LiveKit active-speaker events and browser audio-level monitoring in peer-to-peer rooms keep the speaking strip current.
+- Floating emoji reactions now complete their upward animation and are removed after exactly two seconds.
+
+### Fixed
+- Preserve participant video elements when moving a participant between the speaking strip and the right-side grid.
+- Keep the speaking grid and participant side grid synchronized as microphone activity or screen-sharing state changes.
+
+## [2.22.0] - 2026-12-26
+
+### Changed
+- Refresh the live meeting room with a dark, video-first interface inspired by familiar video-conferencing layouts: a compact meeting header, responsive participant canvas, centered call controls and a dedicated people/chat/notes panel.
+- Keep floating reactions visible in both gallery and screen-sharing modes, and slow their rise animation from 3.2 seconds to 7.2 seconds with a shorter travel distance.
+- Improve media-control labels and accessible names as microphone, camera and screen-sharing states change.
+
+### Fixed
+- Keep reaction cleanup timers aligned with the updated animation so emoji are not removed before their slower animation completes.
+
+## [2.21.1] - 2026-12-26
+
+### Fixed
+- Hide the empty screen-only presenter tile from the participant gallery while their presentation is active, preventing a duplicate host tile below the shared screen.
+- Keep a presenter's camera tile visible when their camera is also enabled.
+- Make the participant gallery the primary meeting view when no presentation is active.
+- Use a responsive, video-first participant grid inspired by common video-meeting layouts.
+- Keep a compact presentation-ended banner while participant tiles remain visible after sharing stops.
+
+
+## [2.21.0] - 2026-12-26
+### Added
+- Added a video-first participant gallery with persistent name/avatar tiles when a participant turns their camera off or stops sharing.
+- Added floating, ephemeral emoji reactions over the shared stage; reactions no longer enter chat history.
+- Added room media-state events so participants see microphone, camera and screen-sharing status updates in real time.
+- Added explicit host presentation-ended messaging when the host stops screen sharing.
+
+### Changed
+- LiveKit classroom participants can publish microphone and camera tracks while screen-share publishing remains host-only; team rooms with up to 12 participants retain all media sources.
+- Updated participant media controls so microphone permission can be requested on mobile with a direct tap, independently of screen-share privileges.
+- Updated meeting gallery and roster styling for responsive desktop and mobile layouts.
+- Updated frontend cache versions.
+
+### Notes
+- Mobile browsers require the participant to tap the microphone control to trigger a `getUserMedia` permission request. Browsers do not allow a website to display this permission prompt silently on page load.
+- P2P rooms remain limited to six participants and publish one video source per peer; LiveKit is required for concurrent camera plus screen-share tracks and larger rooms.
+
+
+## [2.20.1] - 2026-12-26
+### Fixed
+- Fixed peer-to-peer late joining: newly created peer connections now attach the host's already-active screen-share or camera track, so participants joining after presentation begins receive the current stream.
+- Synchronize active local tracks before generating P2P offers and answers; avoid forcing media transceivers to send when no local track exists.
+- Improve LiveKit host screen-share classification by falling back to signed participant metadata when the local room participant list has not refreshed yet.
+- Bump the frontend JavaScript cache version so clients load the updated media code.
+- Make Windows integration tests isolate persistent host data by setting a temporary `LOCALAPPDATA`, so tests cannot read or mutate the developer's real SPECRI administrator configuration.
+- Make the graceful-shutdown integration test use a test-only IPC message. This verifies the shared shutdown routine deterministically on Windows instead of relying on POSIX signal exit semantics.
+- Keep `npm test` restricted to the three intended test files so browser-only scripts and standalone load-test utilities are not auto-discovered as test suites.
+- Add the browser field-test script to `npm run check` for syntax validation without executing it under Node's test runner.
+
 
 ## [2.20.0] - 2026-12-26
 

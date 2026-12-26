@@ -4,7 +4,7 @@ Copyright (C) 2026 darshseraphic. Licensed under GNU AGPL-3.0-only; see [`../LIC
 
 ## Automated commands
 
-Run from the repository root with Node.js 22.21 or newer:
+Run from the repository root with Node.js 22.22 or newer:
 
 ```bash
 npm ci
@@ -13,8 +13,10 @@ npm test
 npm run audit
 ```
 
-- `npm run check` performs Node.js syntax checks for the server, browser code, load-test tool and test suite.
-- `npm test` starts an isolated temporary server and exercises key HTTP/API flows.
+- `npm run check` performs Node.js syntax checks for the server, browser code (including `public/field-test.js`), load-test tool and test suite.
+- `npm test` runs only the explicit test files under `tests/`; browser-only scripts and standalone utilities are not auto-discovered as test suites.
+- The Windows integration tests override `LOCALAPPDATA` with a temporary test directory so they never read or write the developer's real `%LOCALAPPDATA%\\SPECRI\\data` configuration.
+- The graceful-shutdown test uses a test-only IPC message to exercise the same shutdown routine on Windows and POSIX systems without relying on platform-specific signal exit codes.
 - `npm run audit` runs `npm audit` against the committed lockfile. There are no installed third-party npm runtime dependencies; the QR Code source is bundled locally under `src/vendor/qrcode/` with its MIT notice, so authenticator setup works offline.
 
 The integration tests cover basic startup and health checks, security response headers, static asset delivery, a path traversal probe, first-run setup, administrator authentication, cookie attributes, password-hash persistence, content-type validation, cross-origin write rejection, room creation/join, participant state, SSE delivery, host-only close authorization, expired room tokens and failed-login throttling. They are smoke tests, not an exhaustive security test suite. See [PRODUCTION_SECURITY_REVIEW.md](PRODUCTION_SECURITY_REVIEW.md) for the scoped internal review and open production blockers.
@@ -32,9 +34,11 @@ On supported browsers, test at least one desktop and one mobile viewport:
 7. Send chat messages, reactions and notes; add a marker.
 8. Verify that non-host participants cannot end the room.
 9. Test Light → Dark → System theme cycling and logo contrast.
-10. Check narrow mobile, tablet and wide desktop layouts, keyboard focus and scroll behavior.
-11. Leave/end the room and confirm temporary room content is cleared.
-12. Test password recovery from a disposable host using a TOTP code, then test an unused recovery code and verify that it cannot be reused.
+10. Join a meeting and use the theme button immediately left of **Share invite**; confirm Light/Dark/System changes match Home and synchronize to another open tab.
+11. Confirm the empty shared-canvas icon, label, ready heading, explanation and **Share your screen** action remain centered at desktop, tablet and mobile viewport sizes.
+12. Check narrow mobile, tablet and wide desktop layouts, keyboard focus and scroll behavior.
+13. Leave/end the room and confirm temporary room content is cleared.
+14. Test password recovery from a disposable host using a TOTP code, then test an unused recovery code and verify that it cannot be reused.
 
 For camera, microphone and display capture, use the Windows local HTTPS origin after installing and fingerprint-verifying the SPECRI root CA on each remote device. Use the certificate onboarding portal only on a trusted LAN. On non-Windows deployments provide a trusted certificate manually.
 
@@ -118,3 +122,19 @@ Manual phone validation is still required at minimum widths of 320px, 360px, 390
 - A minimal HTTP certificate portal (default TCP 9394) serves the public CA certificate only; the SHA-256 fingerprint must be compared against the host terminal before installing the CA on a client.
 - Optional self-hosted LiveKit setup is available through `tools/install-livekit-sfu.ps1`; tests verify backend JWT signing but do not start the SFU or prove media capacity.
 - The frontend reconnects SSE and refreshes room state when mobile tabs resume or network connectivity returns. Physical mobile validation remains pending.
+
+## v2.21.0 meeting media UX checks
+
+Automated coverage now verifies:
+- Classroom LiveKit JWTs allow microphone and camera sources but not screen-share sources for non-host participants.
+- The authenticated media-state API validates source names and broadcasts room state over SSE.
+- Reactions are emitted as transient `reaction` events and are not inserted into chat history.
+- The UI renders persistent participant gallery tiles, host presentation-ended messaging and floating reaction animations.
+
+Physical-device checks remain required: tap the microphone control on Android Chrome and iOS Safari and confirm each browser displays its native permission prompt when permission is not yet granted; verify microphone audio reaches another participant; turn cameras on/off and confirm the video grid falls back to each user's name/avatar; stop host screen sharing and confirm `Host stopped screen sharing.` appears; send each reaction and verify it floats over the stage without appearing in chat.
+
+## v2.21.1 gallery layout checks
+
+Automated UI regressions verify that: the default meeting view collapses the unused shared-workspace stage; the participant gallery is the primary view before presentation; an active screen-only presenter is omitted from the lower gallery to avoid duplicating the shared screen; a presenter's camera tile remains visible when camera and screen sharing are both active; and a compact presentation-ended banner appears after sharing stops.
+
+Manual checks: join a room with one, two, three, six and nine participants; confirm the gallery uses a balanced responsive grid; start screen sharing with the host camera off and verify the host's screen appears only in the stage, not as a second gallery tile; enable the host camera while sharing and verify only the camera feed appears in the host tile; stop sharing and verify the host's name/avatar returns to the gallery and the presentation-ended banner appears. Repeat at desktop width and on 320px, 390px and tablet-width viewports, in Light and Dark themes.

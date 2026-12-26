@@ -6,7 +6,7 @@ This guide covers the current SPECRI demo. Some controls and roadmap items may c
 
 ## 1. Requirements
 
-- Node.js 22.21 or newer.
+- Node.js 22.22 or newer.
 - Windows 10/11 for the supplied `Start.bat` launcher.
 - A private Wi-Fi or wired LAN where participant devices can reach the host computer.
 - A current browser on desktop, tablet or mobile.
@@ -16,7 +16,7 @@ This guide covers the current SPECRI demo. Some controls and roadmap items may c
 ### Windows
 
 1. Download or clone the repository and extract it if required.
-2. Install Node.js 22.21 or newer.
+2. Install Node.js 22.22 or newer.
 3. Optional: copy `.env.example` to `.env` and change settings.
 4. Double-click `Start.bat`.
 5. Keep the terminal window open while the server is running.
@@ -68,6 +68,8 @@ Shows a searchable, paginated directory of participants across the current serve
 ### Theme control
 
 The theme button cycles through Light, Dark and System. System mode follows the operating system's appearance preference.
+
+The same theme button is available inside a meeting, immediately to the left of **Share invite**. Changing it updates the current meeting and saves the preference used by Home; an already-open SPECRI tab also follows theme changes. The empty shared canvas centers its room-ready message and **Share your screen** action in the stage.
 
 ## 6. Create and manage a room
 
@@ -186,3 +188,18 @@ SPECRI does not use `specri.local` by default. Some mobile browsers and Wi-Fi/ro
 SPECRI adapts its entry, sign-in, participant join, dashboard and meeting screens to narrow displays. Connect the phone to the same Wi-Fi network as the host, then scan the LAN QR code or open the numeric IPv4 address printed by the host. Avoid `specri.local` unless mDNS has been confirmed on that network.
 
 On phones, the administrator dashboard navigation is in the floating bar at the bottom. Inside a meeting, use the People, Chat and Notes tabs below the shared-screen area. Rotate the phone to landscape for a wider shared-screen view. Camera, microphone and browser screen capture require the trusted HTTPS address. The separate HTTP onboarding portal serves only the public host certificate and installation instructions.
+
+
+## Microphone, camera and participant gallery
+
+In a meeting, tap **Mic off** to request microphone access. Mobile browsers show the permission prompt only after a user action. If no prompt appears, check the browser's site permissions and the phone's app-level microphone permission, then retry.
+
+Participants appear in a video grid. When someone turns their camera off, their tile remains visible with their name and avatar. LiveKit classroom participants can use microphone and camera; the host controls screen sharing.
+
+Use the reaction buttons to send floating emoji reactions over the shared stage. Reactions are transient visual events and are not added to the chat history.
+
+### Classroom media permissions
+
+With the LiveKit SFU enabled, classroom participants may publish microphone and camera tracks. Screen sharing remains reserved for the host. Tap the microphone button to trigger the device's permission prompt; mobile browsers require this explicit action and may not ask again after a permission choice has already been saved. If permission was previously denied, open the browser's site settings and the operating system's app permissions to allow microphone access.
+
+The participant gallery keeps a named tile for each person. Camera-off participants remain visible as initials/name cards. When the host stops sharing, the stage displays **Host stopped screen sharing.** Reactions float over the stage and are not written into chat history.

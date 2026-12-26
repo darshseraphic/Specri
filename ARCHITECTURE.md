@@ -45,6 +45,7 @@ The main secure application listens on `0.0.0.0` by default over HTTPS on prefer
 - `index.html` is the browser entry point.
 - `app.js` renders the screens and handles API calls, room state, SSE consumption and small-room WebRTC mesh connections.
 - `styles.css` contains the responsive layout, theme variables, dialogs and scrollbars.
+- The room header reuses the Home theme preference (`specri_theme`) through the same browser-local Light/Dark/System cycle; its button sits to the left of Share invite. The shared-canvas empty state is absolutely positioned and centered within the stage.
 - `assets/` holds the monochrome SPECRI mark.
 - `AGPL-3.0.txt` provides a local browser-readable license copy.
 
@@ -129,3 +130,24 @@ Password recovery is a public API route protected by username matching, TOTP/rec
 ## Release assurance and LAN diagnostics
 
 The browser-served `/lan-check.html` page provides a host reachability and capability preflight for a separate device. It does not prove full room collaboration or media quality. See [`docs/REAL_DEVICE_LAN_TESTING.md`](docs/REAL_DEVICE_LAN_TESTING.md) for the physical-device procedure and [`docs/PRODUCTION_SECURITY_REVIEW.md`](docs/PRODUCTION_SECURITY_REVIEW.md) for the scoped internal review and open security gates.
+
+## Gallery-first meeting layout (v2.21.1)
+
+When no participant is presenting, the meeting opens in a gallery-first layout: the empty shared-workspace stage is collapsed and the responsive participant grid becomes the primary view. When a screen share starts, the stage is shown and the gallery remains below it. A presenter who is sharing a screen with their camera off is omitted from the lower gallery so the same presentation is not duplicated as a large empty presenter tile. If the presenter has also enabled their camera, their camera feed remains visible as a normal participant tile. When sharing stops, the stage contracts to a presentation-ended banner and the presenter's name/avatar returns to the gallery.
+
+The gallery uses one, two, three-column or four-column layouts according to the visible participant count, with a two-column layout on narrow screens. The People roster remains complete even when a screen-only presenter is omitted from the video gallery.
+
+## Participant video, media presence and reactions (v2.21.0)
+
+The meeting UI renders a responsive participant gallery alongside the shared-screen stage. Each room participant retains a gallery tile containing their display name and initials; a camera track replaces the avatar while the camera is active, and the tile remains when the camera stops. The side People panel is a compact grid roster.
+
+Participant media presence is synchronized through the authenticated `POST /api/room/media-state` endpoint and the room SSE `media-state` event. Only the participant's own media flags can be updated. Supported sources are `microphone`, `camera` and `screen`. The server includes current media-state flags in bounded room-state responses. Media-state events describe UI presence only; actual media authorization and transport are enforced separately by WebRTC or LiveKit.
+
+In LiveKit classroom rooms, participant tokens permit microphone and camera publication through `canPublishSources: ["microphone", "camera"]`; screen-share publication remains host-only. Team rooms with up to 12 participants retain all media sources. The UI starts microphone capture only after a direct participant action on the microphone control so mobile browsers can display their permission prompt.
+
+Room reactions are ephemeral SSE events (`reaction`) rather than chat messages. The browser animates the emoji over the shared stage and does not append it to chat history. The server validates reactions against a short allowlist and does not persist them.
+
+When a camera stops, its gallery tile falls back to the participant's name and avatar. When screen sharing stops, the stage displays a presentation-ended message (including `Host stopped screen sharing.` for the host) while participant tiles remain visible.
+
+P2P mesh supports one outgoing video source per peer in this release; simultaneous camera and screen-share publishing requires LiveKit.
+

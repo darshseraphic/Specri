@@ -8,6 +8,8 @@ SPECRI is an experimental local-network application. The current release is inte
 
 Security reports are welcome for the latest version on the default branch. Older demo ZIPs are not maintained release branches; upgrade to the latest source before reporting unless the issue demonstrates a regression introduced in an earlier supported release.
 
+The supplied UI update is packaged as **v2.22.5**. Its meeting-header theme control reads and writes the existing browser-local `specri_theme` preference; it does not introduce a new server endpoint, transmit theme information to the backend, change room-token handling or alter authentication, authorization, TLS or media permissions. The centered shared-canvas state is a presentation-only layout change.
+
 ## Existing controls in the current code
 
 The current implementation includes:

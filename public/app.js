@@ -30,6 +30,8 @@ const ICONS = {
   pin: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.2"/></svg>',
   zoomIn: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.8" cy="10.8" r="6.8"/><path d="M16 16 21 21M10.8 7.5v6.6M7.5 10.8h6.6" stroke-linecap="round"/></svg>',
   zoomOut: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.8" cy="10.8" r="6.8"/><path d="M16 16 21 21M7.5 10.8h6.6" stroke-linecap="round"/></svg>',
+  expand: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/></svg>',
+  compress: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v5H3m18 0h-5V3m0 18v-5h5M3 16h5v5"/></svg>',
   freeze: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 4v16M16 4v16" stroke-linecap="round"/></svg>',
   logout: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M16 16l5-4-5-4M21 12H9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   globe: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
@@ -52,10 +54,24 @@ let livekitRoom = null;
 let livekitConnecting = false;
 let livekitMode = false;
 let livekitCanPublish = true;
+let livekitCanPublishAudio = true;
+let livekitCanPublishCamera = true;
+let livekitCanPublishScreen = true;
 let livekitSdkPromise = null;
 let localAudioStream = null;
 let localCameraStream = null;
 let screenStream = null;
+let presentationMode = 'gallery';
+let activeScreenPresenterIds = new Set();
+let activeSpeakerIds = new Set();
+let liveKitActiveSpeakerIds = new Set();
+let p2pSpeakerLastActiveAt = new Map();
+let liveKitSpeakerLastActiveAt = new Map();
+const MAX_VISIBLE_SPEAKERS = 3;
+const P2P_SPEAKER_RELEASE_MS = 320;
+let speakerAudioMonitors = new Map();
+let speakerAudioContext = null;
+let speakerLayoutTimer = null;
 let cameraTrack = null;
 let micTrack = null;
 let isFrozen = false;
@@ -170,6 +186,13 @@ function initTheme() {
     });
   }
 }
+
+// Keep an already-open meeting in step with the theme selected from SPECRI Home.
+window.addEventListener('storage', (event) => {
+  if (event.key !== 'specri_theme' || !['light', 'dark', 'system'].includes(event.newValue)) return;
+  themePreference = event.newValue;
+  applyTheme();
+});
 
 async function boot() {
   initTheme();
@@ -774,23 +797,51 @@ async function enterRoom(code) {
 }
 
 function renderRoom(state, code) {
+  const savedTheme = localStorage.getItem('specri_theme');
+  if (['light', 'dark', 'system'].includes(savedTheme)) themePreference = savedTheme;
+  applyTheme();
   currentRoom = state;
   const room = state.room;
   const self = state.self;
   const links = `${location.origin}/join/${room.code}`;
   app.innerHTML = `<div class="room-shell">
-    <header class="room-topbar"><div class="room-top-left">${brand(true)}<div class="room-session-title"><strong>${escapeHtml(room.name)}</strong><span>${room.type === 'team' ? 'TEAM ROOM' : 'CLASSROOM'} · CODE ${escapeHtml(room.code)}</span></div></div><div class="room-top-right"><span class="room-live"><i class="dot dot-live"></i> LIVE ON LAN</span><button class="btn btn-sm" id="share-link-btn">${svg('share')} Share invite</button>${self.isHost ? '<button class="btn btn-danger btn-sm" id="end-session-btn">End session</button>' : '<button class="btn btn-sm" id="leave-room-btn">Leave</button>'}</div></header>
+    <header class="room-topbar"><div class="room-top-left">${brand(true)}<div class="room-session-title"><strong>${escapeHtml(room.name)}</strong><span>${room.type === 'team' ? 'TEAM ROOM' : 'CLASSROOM'} · CODE ${escapeHtml(room.code)}</span></div></div><div class="room-top-right"><span class="room-live"><i class="dot dot-live"></i> LIVE ON LAN</span><button class="btn theme-toggle" id="theme-toggle" type="button" title="Theme: ${escapeHtml(themePreference)} (click to change)" aria-label="Theme: ${escapeHtml(themePreference)}. Click to change theme.">${themeIcon()}</button><button class="btn btn-sm" id="share-link-btn">${svg('share')} Share invite</button>${self.isHost ? '<button class="btn btn-danger btn-sm" id="end-session-btn">End session</button>' : '<button class="btn btn-sm" id="leave-room-btn">Leave</button>'}<button class="btn btn-sm fullscreen-toggle" id="meeting-fullscreen" type="button" title="Enter full screen" aria-label="Enter full screen">${svg('expand')}</button></div></header>
     <div class="room-layout">
       <main class="room-main">
-        <div class="stage-toolbar"><div class="stage-toolbar-left"><div><h2>Shared workspace</h2><p id="stage-subtitle">${self.isHost ? 'Start sharing your screen to bring everyone together.' : 'Waiting for the host to share their screen.'}</p></div></div><div class="stage-actions"><button class="btn btn-sm" id="zoom-out" title="Zoom out">${svg('zoomOut')}</button><button class="btn btn-sm" id="zoom-in" title="Zoom in">${svg('zoomIn')}</button><button class="btn btn-sm" id="mark-screen" title="Place a marker">${svg('pin')} <span>Mark</span></button></div></div>
-        <section class="stage" id="stage"><div class="stage-grid"></div><div class="stage-empty" id="stage-empty"><div class="stage-empty-icon">${svg('screen')}</div><span class="eyebrow">The shared canvas</span><h3>${self.isHost ? 'Your room is ready.' : 'The host is getting ready.'}</h3><p>${self.isHost ? 'Share your screen when you are ready. Everyone in this session will be able to view it.' : 'When the presenter shares their screen, it will appear here. You can zoom in or mark a point for discussion.'}</p>${self.isHost ? `<button class="btn btn-primary" id="empty-share">${svg('share')} Share your screen</button>` : '<span class="pill"><i class="dot"></i> Waiting for presenter</span>'}</div><div id="remote-media-root"></div><div id="stage-markers"></div><div class="stage-footer" id="stage-footer" style="display:none"><span class="stage-caption"><i class="dot dot-live"></i><span id="stage-caption-text">LIVE SCREEN SHARE</span></span><div class="stage-tools"><button class="btn" id="freeze-screen">${svg('freeze')} Freeze</button></div></div></section>
-        <div class="room-controls"><div class="control-group"><button class="control-button" id="mic-toggle">${svg('mic')}<span>Mic off</span></button><button class="control-button" id="camera-toggle">${svg('camera')}<span>Camera off</span></button><button class="control-button" id="screen-toggle">${svg('screen')}<span>Share screen</span></button></div><div class="control-group"><button class="control-button" data-reaction="👏" title="Clap">👏<span>Clap</span></button><button class="control-button" data-reaction="👍" title="Like">👍<span>Like</span></button><button class="control-button" id="raise-hand">${svg('hand')}<span>Raise hand</span></button></div></div>
-        <div class="room-notice" id="media-notice">${svg('lock')} <span>Media permissions depend on your browser and network URL. On phones and other devices, camera and microphone access generally require a trusted HTTPS address. Text chat and shared notes work over the local HTTP link.</span></div>
+        <div class="meeting-canvas" id="meeting-canvas">
+          <section class="meeting-primary" id="meeting-primary">
+            <div class="stage-toolbar"><div class="stage-toolbar-left"><div><h2>Shared workspace</h2><p id="stage-subtitle">${self.isHost ? 'Start sharing your screen to bring everyone together.' : 'Waiting for the host to share their screen.'}</p></div></div><div class="stage-actions"><button class="btn btn-sm" id="zoom-out" title="Zoom out">${svg('zoomOut')}</button><button class="btn btn-sm" id="zoom-in" title="Zoom in">${svg('zoomIn')}</button><button class="btn btn-sm" id="mark-screen" title="Place a marker">${svg('pin')} <span>Mark</span></button></div></div>
+            <section class="stage" id="stage"><div class="stage-grid"></div><div class="stage-empty" id="stage-empty"><div class="stage-empty-icon">${svg('screen')}</div><span class="eyebrow">The shared canvas</span><h3>${self.isHost ? 'Your room is ready.' : 'The host is getting ready.'}</h3><p>${self.isHost ? 'Share your screen when you are ready. Everyone in this session will be able to view it.' : 'When the presenter shares their screen, it will appear here. You can zoom in or mark a point for discussion.'}</p>${self.isHost ? `<button class="btn btn-primary" id="empty-share">${svg('share')} Share your screen</button>` : '<span class="pill"><i class="dot"></i> Waiting for presenter</span>'}</div><div id="remote-media-root"></div><div id="stage-markers"></div><div class="stage-footer" id="stage-footer" style="display:none"><span class="stage-caption"><i class="dot dot-live"></i><span id="stage-caption-text">LIVE SCREEN SHARE</span></span><div class="stage-tools"><button class="btn" id="freeze-screen">${svg('freeze')} Freeze</button></div></div></section>
+            <section class="speaker-gallery" id="speaker-gallery" aria-label="People currently speaking" hidden><div class="participant-gallery-head"><div><h3>Speaking now</h3><p>Up to 3 current speakers appear here. Other participants stay in the side grid.</p></div><span id="speaker-count">0 speaking</span></div><div id="speaker-video-grid" class="participant-video-grid speaker-video-grid" data-layout="single"></div></section>
+          </section>
+          <section class="participant-gallery" id="participant-gallery" aria-label="Meeting side panel">
+            <div class="presentation-panel-tabs" role="tablist" aria-label="Meeting side panel">
+              <button class="presentation-panel-tab active" id="presentation-users-tab" type="button" role="tab" aria-selected="true" aria-controls="presentation-panel-users" data-presentation-panel="users">Users <span id="presentation-users-count">${state.participantTotal ?? state.participants.length}</span></button>
+              <button class="presentation-panel-tab" id="presentation-chat-tab" type="button" role="tab" aria-selected="false" aria-controls="presentation-panel-chat" data-presentation-panel="chat">Chat</button>
+            </div>
+            <section class="presentation-panel-view presentation-panel-users active" id="presentation-panel-users" role="tabpanel" aria-labelledby="presentation-users-tab">
+              <div class="participant-gallery-head"><div><h3 id="gallery-title">People in this room</h3><p id="gallery-description">Camera tiles stay visible when someone turns their camera off.</p></div><span id="gallery-count">${state.participantTotal ?? state.participants.length} connected</span></div>
+              <div id="participant-video-grid" class="participant-video-grid" data-layout="single"></div>
+              <div id="participant-gallery-empty" class="participant-gallery-empty" hidden></div>
+            </section>
+            <section class="presentation-panel-view presentation-chat-panel" id="presentation-panel-chat" role="tabpanel" aria-labelledby="presentation-chat-tab" hidden>
+              <div class="side-panel-head"><h3>In-call chat</h3><span>Everyone</span></div>
+              <div class="chat-thread presentation-chat-thread" id="presentation-chat-thread" role="log" aria-live="polite"></div>
+              <form id="presentation-chat-form" class="chat-form presentation-chat-form">
+                <div class="chat-compose"><textarea class="chat-input" id="presentation-chat-input" rows="1" maxlength="1200" placeholder="Message everyone…" aria-label="Write a message"></textarea><button class="send-button" aria-label="Send message">${svg('arrow')}</button></div>
+                <div class="chat-hint">Enter to send · Shift + Enter for a new line</div>
+              </form>
+            </section>
+          </section>
+        </div>
+        <div id="reaction-overlay" class="reaction-overlay" aria-live="off"></div>
+        <div class="room-controls"><div class="control-group"><button class="control-button" id="mic-toggle" type="button" title="Turn microphone on" aria-label="Turn microphone on">${svg('mic')}<span>Mic off</span></button><button class="control-button" id="camera-toggle" type="button" title="Turn camera on" aria-label="Turn camera on">${svg('camera')}<span>Camera off</span></button><button class="control-button" id="screen-toggle" type="button" title="Share your screen" aria-label="Share your screen">${svg('screen')}<span>Share screen</span></button></div><div class="control-group"><button class="control-button reaction-control" type="button" data-reaction="👏" title="Clap" aria-label="Send clap reaction">👏<span>Clap</span></button><button class="control-button reaction-control" type="button" data-reaction="👍" title="Like" aria-label="Send like reaction">👍<span>Like</span></button><button class="control-button reaction-control" type="button" data-reaction="❤️" title="Love" aria-label="Send love reaction">❤️<span>Love</span></button><button class="control-button reaction-control" type="button" data-reaction="😂" title="Laugh" aria-label="Send laugh reaction">😂<span>Laugh</span></button><button class="control-button reaction-control" type="button" data-reaction="🎉" title="Celebrate" aria-label="Send celebrate reaction">🎉<span>Celebrate</span></button><button class="control-button" id="raise-hand" type="button" title="Raise your hand" aria-label="Raise your hand">${svg('hand')}<span>Raise hand</span></button></div></div>
+        <div class="room-notice" id="media-notice">${svg('lock')} <span>Tap Mic on your phone to request microphone access. Browser permission prompts require a direct user action and a trusted HTTPS address. Classroom participants can use microphone and camera; screen sharing is host-only.</span></div>
       </main>
       <aside class="room-side">
         <div class="side-tabs"><button class="side-tab active" data-tab="people">People <span id="people-tab-count">${state.participantTotal ?? state.participants.length}</span></button><button class="side-tab" data-tab="chat">Chat</button><button class="side-tab" data-tab="notes">Shared notes</button></div>
         <div class="mobile-side-switch"><button class="active" data-tab="people">People <span id="mobile-people-count">${state.participantTotal ?? state.participants.length}</span></button><button data-tab="chat">Chat</button><button data-tab="notes">Notes</button></div>
-        <section class="side-tab-content active" id="tab-people"><div class="side-panel-head"><h3>In this room</h3><span id="people-count">${state.participantTotal ?? state.participants.length} connected</span></div><div id="participant-list" class="participant-list"></div><div id="participant-list-hint" class="notes-status"></div><div class="room-notice" style="margin-top:auto">${svg('wifi')} <span>Only people connected to this local server can see this room.</span></div></section>
+        <section class="side-tab-content active" id="tab-people"><div class="side-panel-head"><h3>In this room</h3><span id="people-count">${state.participantTotal ?? state.participants.length} connected</span></div><div id="participant-list" class="participant-roster-grid"></div><div id="participant-list-hint" class="notes-status"></div><div class="room-notice" style="margin-top:auto">${svg('wifi')} <span>Only people connected to this local server can see this room.</span></div></section>
         <section class="side-tab-content" id="tab-chat"><div class="side-panel-head"><h3>Room conversation</h3><span>Temporary</span></div><div class="chat-thread" id="chat-thread"></div><form id="chat-form" class="chat-form"><div class="chat-compose"><textarea class="chat-input" id="chat-input" rows="1" maxlength="1200" placeholder="Message everyone…"></textarea><button class="send-button" aria-label="Send message">${svg('arrow')}</button></div><div class="chat-hint">Enter to send · Shift + Enter for a new line</div></form></section>
         <section class="side-tab-content" id="tab-notes"><div class="side-panel-head"><h3>Shared notes</h3><span>Saved locally</span></div><div class="notes-wrap"><textarea class="textarea" id="shared-notes" placeholder="Capture decisions, snippets and next steps for everyone in the room…"></textarea><div class="notes-status" id="notes-status">Everyone in this room can edit these notes.</div></div></section>
       </aside>
@@ -798,6 +849,10 @@ function renderRoom(state, code) {
     <div class="room-legal-footer">${legalNotice()}</div>
   </div>`;
 
+  const initialPresenters = [...(state.participants || []), state.self].filter(Boolean);
+  const initialScreenIds = initialPresenters.filter((person) => defaultMediaState(person).screen).map((person) => String(person.id));
+  setPresentationMode(initialScreenIds.length ? 'sharing' : 'gallery');
+  activeScreenPresenterIds = new Set(initialScreenIds);
   renderParticipants(state.participants);
   renderMessages(state.messages);
   $('#shared-notes').value = state.notes || '';
@@ -810,33 +865,387 @@ function renderRoom(state, code) {
     livekitConnecting = false;
     showToast(error.message || 'Could not initialize room media.', 'error');
     updateStageMediaNotice();
-    if ((state.participantTotal ?? state.participants.length) <= 6) syncPeers(state.participants);
+    const withinP2PLimit = (state.participantTotal ?? state.participants.length) <= 6;
+    setRoomMediaControlPermissions({ microphone: withinP2PLimit, camera: withinP2PLimit, screen: withinP2PLimit && (Boolean(state.self?.isHost) || state.room?.type === 'team') });
+    if (withinP2PLimit) syncPeers(state.participants);
   });
+}
+
+function defaultMediaState(person) {
+  return { microphone: false, camera: false, screen: false, ...(person?.mediaState || {}) };
+}
+
+function ensureParticipantTile(person, destinationGrid = $('#participant-video-grid')) {
+  if (!destinationGrid || !person) return null;
+  const tileSelector = `[data-gallery-person="${CSS.escape(String(person.id))}"]`;
+  let tile = $('.meeting-canvas') ? $(tileSelector, $('.meeting-canvas')) : $(tileSelector);
+  if (!tile) {
+    tile = document.createElement('article');
+    tile.className = 'participant-tile';
+    tile.dataset.galleryPerson = String(person.id);
+    tile.innerHTML = '<div class="participant-tile-media"><div class="participant-tile-avatar"></div><span class="participant-tile-status"></span><span class="participant-tile-speaking">Speaking</span></div><div class="participant-tile-meta"><strong class="participant-tile-name"></strong><span class="participant-tile-role"></span><span class="participant-tile-mic" aria-label="Microphone status"></span></div>';
+  }
+  if (tile.parentElement !== destinationGrid) destinationGrid.appendChild(tile);
+  let tileVideo = $('.participant-tile-video', tile);
+  if (!tileVideo) {
+    tileVideo = document.createElement('video');
+    tileVideo.className = 'participant-tile-video';
+    tileVideo.autoplay = true;
+    tileVideo.playsInline = true;
+    tileVideo.muted = true;
+    tileVideo.hidden = true;
+    $('.participant-tile-media', tile).appendChild(tileVideo);
+  }
+  const media = defaultMediaState(person);
+  $('.participant-tile-avatar', tile).textContent = initials(person.name);
+  $('.participant-tile-name', tile).textContent = `${person.name || 'Participant'}${person.id === currentRoom?.self?.id ? ' (you)' : ''}`;
+  $('.participant-tile-role', tile).textContent = person.isHost
+    ? (media.lastStopped === 'screen' && !media.screen ? 'Host · stopped presenting' : 'Host')
+    : (media.camera ? 'Camera on' : media.lastStopped === 'camera' ? 'Camera off' : media.screen ? 'Presenting' : media.lastStopped === 'screen' ? 'Stopped presenting' : 'In the room');
+  $('.participant-tile-mic', tile).textContent = media.microphone ? '🎙 Mic on' : 'Mic off';
+  tile.classList.toggle('is-host', Boolean(person.isHost));
+  tile.dataset.cameraActive = String(Boolean(media.camera));
+  tile.dataset.screenActive = String(Boolean(media.screen));
+  const video = $('.participant-tile-video', tile);
+  const hasVideo = Boolean(video.srcObject && media.camera);
+  video.hidden = !hasVideo;
+  $('.participant-tile-avatar', tile).hidden = hasVideo;
+  $('.participant-tile-status', tile).textContent = media.camera
+    ? 'CAMERA'
+    : media.screen ? 'PRESENTING' : media.lastStopped === 'camera' ? 'CAMERA OFF' : media.lastStopped === 'screen' ? 'STOPPED SHARING' : '';
+  const isSpeaking = activeSpeakerIds.has(String(person.id));
+  tile.classList.toggle('is-speaking', isSpeaking);
+  tile.setAttribute('aria-label', `${person.name || 'Participant'}${person.isHost ? ', host' : ''}${isSpeaking ? ', speaking' : ''}`);
+  return tile;
+}
+
+function setPresentationMode(mode) {
+  const next = ['gallery', 'sharing', 'ended'].includes(mode) ? mode : 'gallery';
+  const previous = presentationMode;
+  presentationMode = next;
+  if (next === 'sharing' && previous !== 'sharing') setPresentationPanelTab('users');
+  if (next !== 'sharing') activeScreenPresenterIds.clear();
+  const shell = $('.room-shell');
+  if (!shell) return;
+  shell.classList.toggle('has-active-presentation', next === 'sharing');
+  shell.classList.toggle('has-presentation-ended', next === 'ended');
+  shell.dataset.presentationMode = next;
+  if ($('#participant-video-grid') && currentRoom) renderParticipantGallery(currentRoom.participants || []);
+}
+
+function renderParticipantGallery(participants = currentRoom?.participants || []) {
+  const grid = $('#participant-video-grid');
+  const speakerGrid = $('#speaker-video-grid');
+  if (!grid || !currentRoom) return;
+  const people = [...participants];
+  if (!people.some((person) => String(person.id) === String(currentRoom.self.id))) {
+    people.unshift({ ...currentRoom.self, joinedAt: Date.now(), mediaState: currentRoom.self.mediaState });
+  }
+
+  // A screen-only presenter stays on the main stage instead of being duplicated
+  // as an empty camera tile. Camera-enabled or currently speaking presenters
+  // can still appear in a participant tile.
+  const galleryPeople = presentationMode === 'sharing'
+    ? people.filter((person) => {
+      const media = defaultMediaState(person);
+      const isScreenPresenter = media.screen || activeScreenPresenterIds.has(String(person.id));
+      const isSpeaking = activeSpeakerIds.has(String(person.id));
+      return !(isScreenPresenter && !media.camera && !isSpeaking);
+    })
+    : people;
+
+  const activeSpeakingPeople = presentationMode === 'sharing'
+    ? galleryPeople.filter((person) => activeSpeakerIds.has(String(person.id)))
+    : [];
+  const activityTime = (person) => Math.max(
+    p2pSpeakerLastActiveAt.get(String(person.id)) || 0,
+    liveKitSpeakerLastActiveAt.get(String(person.id)) || 0,
+  );
+  // Keep only the three most recently active speakers in the strip. Any other
+  // simultaneous speakers remain visible in the right-hand participant grid.
+  const speakingPeople = [...activeSpeakingPeople]
+    .sort((a, b) => activityTime(b) - activityTime(a))
+    .slice(0, MAX_VISIBLE_SPEAKERS);
+  const displayedSpeakerIds = new Set(speakingPeople.map((person) => String(person.id)));
+  const sidePeople = presentationMode === 'sharing'
+    ? galleryPeople.filter((person) => !displayedSpeakerIds.has(String(person.id)))
+    : galleryPeople;
+
+  const allowed = new Set(galleryPeople.map((person) => String(person.id)));
+  const allTiles = $$('.participant-tile', $('.meeting-canvas') || document);
+  for (const tile of allTiles) {
+    if (!allowed.has(tile.dataset.galleryPerson)) tile.remove();
+  }
+  for (const person of galleryPeople) {
+    const isSpeaking = activeSpeakerIds.has(String(person.id));
+    ensureParticipantTile(person, displayedSpeakerIds.has(String(person.id)) && speakerGrid ? speakerGrid : grid);
+    const tile = $(`[data-gallery-person="${CSS.escape(String(person.id))}"]`);
+    if (tile) tile.classList.toggle('is-speaking', isSpeaking);
+  }
+
+  const isPresenting = presentationMode === 'sharing';
+  const speakerGallery = $('#speaker-gallery');
+  if (speakerGallery) speakerGallery.hidden = !isPresenting || speakingPeople.length === 0;
+  const speakerCount = $('#speaker-count');
+  if (speakerCount) {
+    speakerCount.textContent = activeSpeakingPeople.length > MAX_VISIBLE_SPEAKERS
+      ? `${speakingPeople.length} shown · ${activeSpeakingPeople.length} speaking`
+      : `${activeSpeakingPeople.length} speaking`;
+  }
+
+  const count = $('#gallery-count');
+  const usersTabCount = $('#presentation-users-count');
+  const connected = currentRoom.participantTotal ?? people.length;
+  if (usersTabCount) usersTabCount.textContent = String(connected);
+  if (count) {
+    count.textContent = isPresenting
+      ? `${sidePeople.length} on side · ${connected} connected`
+      : `${connected} connected`;
+  }
+  const title = $('#gallery-title');
+  const description = $('#gallery-description');
+  if (title) title.textContent = isPresenting ? 'Other participants' : 'People in this room';
+  if (description) description.textContent = isPresenting
+    ? 'Everyone outside the three-speaker strip stays in this side grid.'
+    : 'Camera tiles stay visible when someone turns their camera off.';
+
+  const setLayout = (target, countValue) => {
+    if (!target) return;
+    const layout = countValue <= 1 ? 'single'
+      : countValue === 2 ? 'pair'
+        : countValue <= 9 ? 'grid-3' : 'grid-4';
+    target.dataset.layout = layout;
+    target.dataset.visibleCount = String(countValue);
+  };
+  setLayout(grid, sidePeople.length);
+  setLayout(speakerGrid, speakingPeople.length);
+
+  const empty = $('#participant-gallery-empty');
+  if (empty) {
+    empty.hidden = sidePeople.length > 0;
+    empty.textContent = isPresenting
+      ? 'No other participant tiles to show yet. Quiet participants will appear here.'
+      : 'Turn on your camera to show your video to everyone in the room.';
+  }
+  renderRosterGrid(people);
+}
+
+function refreshActiveSpeakerLayout() {
+  if (!currentRoom) return;
+  const next = new Set(liveKitActiveSpeakerIds);
+  const now = Date.now();
+  for (const [id, lastActiveAt] of p2pSpeakerLastActiveAt) {
+    if (now - lastActiveAt < P2P_SPEAKER_RELEASE_MS) next.add(String(id));
+    else p2pSpeakerLastActiveAt.delete(id);
+  }
+  if (next.size === activeSpeakerIds.size && [...next].every((id) => activeSpeakerIds.has(id))) return;
+  activeSpeakerIds = next;
+  renderParticipantGallery(currentRoom.participants || []);
+}
+
+function monitorParticipantAudio(participantId, stream) {
+  const id = String(participantId || '');
+  const tracks = (stream?.getAudioTracks?.() || []).filter((track) => track.readyState === 'live');
+  if (!id || !tracks.length) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass || !window.MediaStream) return;
+  try {
+    const existing = speakerAudioMonitors.get(id);
+    const signature = tracks.map((track) => track.id).join('|');
+    if (existing?.signature === signature) return;
+    stopParticipantAudioMonitor(id);
+    if (!speakerAudioContext) speakerAudioContext = new AudioContextClass();
+    if (speakerAudioContext.state === 'suspended') speakerAudioContext.resume().catch(() => {});
+    const audioStream = new MediaStream(tracks);
+    const source = speakerAudioContext.createMediaStreamSource(audioStream);
+    const analyser = speakerAudioContext.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.65;
+    const silentOutput = speakerAudioContext.createGain();
+    silentOutput.gain.value = 0;
+    source.connect(analyser);
+    analyser.connect(silentOutput);
+    silentOutput.connect(speakerAudioContext.destination);
+    speakerAudioMonitors.set(id, {
+      signature,
+      stream: audioStream,
+      source,
+      analyser,
+      silentOutput,
+      buffer: new Uint8Array(analyser.fftSize),
+    });
+  } catch (error) {
+    console.debug('Speaker activity monitoring is unavailable for this stream.', error);
+  }
+}
+
+function resumeSpeakerAudioContext() {
+  if (speakerAudioContext?.state === 'suspended') speakerAudioContext.resume().catch(() => {});
+}
+
+document.addEventListener('pointerdown', resumeSpeakerAudioContext, { passive: true });
+document.addEventListener('keydown', resumeSpeakerAudioContext);
+
+function stopParticipantAudioMonitor(participantId) {
+  const id = String(participantId || '');
+  const monitor = speakerAudioMonitors.get(id);
+  if (monitor) {
+    try { monitor.source.disconnect(); } catch { /* already disconnected */ }
+    try { monitor.analyser.disconnect?.(); } catch { /* analyser may not support disconnect */ }
+    try { monitor.silentOutput?.disconnect(); } catch { /* already disconnected */ }
+    speakerAudioMonitors.delete(id);
+  }
+  p2pSpeakerLastActiveAt.delete(id);
+  liveKitSpeakerLastActiveAt.delete(id);
+}
+
+function sampleParticipantAudioLevels() {
+  for (const [id, monitor] of speakerAudioMonitors) {
+    const tracksLive = monitor.stream?.getAudioTracks?.().some((track) => track.readyState === 'live' && track.enabled);
+    if (!tracksLive) {
+      p2pSpeakerLastActiveAt.delete(id);
+      continue;
+    }
+    monitor.analyser.getByteTimeDomainData(monitor.buffer);
+    let total = 0;
+    for (const sample of monitor.buffer) {
+      const normalized = (sample - 128) / 128;
+      total += normalized * normalized;
+    }
+    const rms = Math.sqrt(total / monitor.buffer.length);
+    if (rms > 0.028) p2pSpeakerLastActiveAt.set(id, Date.now());
+  }
+  refreshActiveSpeakerLayout();
+}
+
+function renderRosterGrid(participants) {
+  const root = $('#participant-list');
+  if (!root) return;
+  root.innerHTML = participants.slice(0, 24).map((person) => {
+    const media = defaultMediaState(person);
+    return `<div class="participant-roster-card"><span class="person-avatar">${escapeHtml(initials(person.name))}</span><div><strong>${escapeHtml(person.name)}${person.id === currentRoom?.self?.id ? ' (you)' : ''}</strong><small>${person.isHost ? 'Host' : (media.camera ? 'Camera on' : 'Participant')}</small></div><span class="roster-media-state">${media.microphone ? '🎙' : '🔇'}</span></div>`;
+  }).join('');
+  const total = currentRoom?.participantTotal ?? participants.length;
+  const hint = $('#participant-list-hint');
+  if (hint) hint.textContent = total > participants.length ? `Showing ${participants.length} of ${total.toLocaleString()} participants.` : `${total.toLocaleString()} participant${total === 1 ? '' : 's'} in this room.`;
 }
 
 function renderParticipants(participants) {
   const total = currentRoom?.participantTotal ?? currentRoom?.room?.participantCount ?? participants.length;
-  $('#participant-list').innerHTML = participants.slice(0, 12).map((person) => `<div class="participant-row"><div class="person-avatar">${escapeHtml(initials(person.name))}</div><div class="participant-copy"><strong>${escapeHtml(person.name)}${person.id === currentRoom.self.id ? ' (you)' : ''}</strong><span>${person.isHost ? 'Session host' : 'Participant'}</span></div>${person.isHost ? '<span class="host-tag">HOST</span>' : ''}</div>`).join('');
   $('#people-count').textContent = `${total.toLocaleString()} connected`;
   $('#people-tab-count').textContent = String(total);
   $('#mobile-people-count').textContent = String(total);
-  const hint = $('#participant-list-hint');
-  if (hint) { const shown = Math.min(12, participants.length); hint.textContent = total > shown ? `Previewing ${shown} of ${total.toLocaleString()} participants.` : `${total.toLocaleString()} participant${total === 1 ? '' : 's'} in this room.`; }
+  renderParticipantGallery(participants);
 }
+
+function applyParticipantMediaState(participant) {
+  if (!participant || !currentRoom) return;
+  const id = String(participant.id);
+  const updated = { ...participant, mediaState: defaultMediaState(participant) };
+  currentRoom.participants = currentRoom.participants.map((person) => String(person.id) === id ? { ...person, ...updated } : person);
+  if (String(currentRoom.self.id) === id) currentRoom.self = { ...currentRoom.self, ...updated };
+  if (updated.mediaState.screen) activeScreenPresenterIds.add(id);
+  else activeScreenPresenterIds.delete(id);
+  const activePresenter = activeScreenPresenterIds.size > 0
+    || [...currentRoom.participants, currentRoom.self].some((person) => defaultMediaState(person).screen);
+  if (activePresenter) setPresentationMode('sharing');
+  else if (participant.mediaState?.lastStopped === 'screen') setPresentationMode('ended');
+  renderParticipants(currentRoom.participants);
+  if (!updated.mediaState.screen && id !== String(currentRoom.self.id)) {
+    const stageVideo = $(`#remote-screen-${CSS.escape(id)}`);
+    if (stageVideo) stageVideo.remove();
+    if (participant.mediaState?.lastStopped === 'screen') showHostStoppedScreenMessage(Boolean(participant.isHost), participant.name);
+  }
+  if (updated.mediaState.screen && participant.isHost) {
+    $('#stage-empty')?.style.setProperty('display', 'none');
+    if ($('#stage-subtitle')) $('#stage-subtitle').textContent = `${participant.name} is sharing their screen.`;
+  }
+  if (updated.mediaState.camera === false) {
+    const tile = $(`[data-gallery-person="${CSS.escape(id)}"]`);
+    const video = $('.participant-tile-video', tile || document.createElement('div'));
+    if (video?.srcObject) { video.srcObject.getTracks?.().forEach((track) => {}); video.srcObject = null; }
+  }
+  if (peerConnections.has(id)) renderRemoteStream(id, peerConnections.get(id).remoteStream);
+}
+
+function attachParticipantVideo(participantId, stream, { muted = true } = {}) {
+  const person = currentRoom?.participants?.find((item) => String(item.id) === String(participantId))
+    || (String(currentRoom?.self?.id) === String(participantId) ? currentRoom.self : null);
+  if (!person) return;
+  const tile = ensureParticipantTile(person);
+  const video = $('.participant-tile-video', tile);
+  if (!video) return;
+  video.muted = muted;
+  video.srcObject = stream;
+  video.hidden = false;
+  $('.participant-tile-avatar', tile).hidden = true;
+  video.play().catch(() => {});
+}
+
+function attachRemoteAudio(peerId, stream) {
+  if (!stream?.getAudioTracks?.().length) return;
+  monitorParticipantAudio(peerId, stream);
+  const root = $('#remote-media-root');
+  if (!root) return;
+  let audio = $(`#remote-audio-${CSS.escape(String(peerId))}`, root);
+  if (!audio) {
+    audio = document.createElement('audio');
+    audio.id = `remote-audio-${peerId}`;
+    audio.autoplay = true;
+    audio.className = 'remote-audio';
+    root.appendChild(audio);
+  }
+  audio.srcObject = new MediaStream(stream.getAudioTracks());
+  audio.play().catch(() => {});
+}
+
+function showHostStoppedScreenMessage(isHost = true, presenterName = 'Host') {
+  setPresentationMode('ended');
+  const empty = $('#stage-empty');
+  if (!empty) return;
+  $('#stage-video-main')?.remove();
+  const message = isHost ? 'Host stopped screen sharing.' : `${presenterName || 'Presenter'} stopped screen sharing.`;
+  empty.innerHTML = `<div class="stage-empty-icon">${svg('screen')}</div><span class="eyebrow">Presentation ended</span><h3>${escapeHtml(message)}</h3><p>The participant gallery remains available.</p>`;
+  empty.style.display = 'flex';
+  $('#stage-footer')?.style.setProperty('display', 'none');
+  if ($('#stage-subtitle')) $('#stage-subtitle').textContent = message;
+}
+
+function showFloatingReaction(reaction) {
+  const overlay = $('#reaction-overlay');
+  if (!overlay || !reaction?.reaction) return;
+  const item = document.createElement('div');
+  item.className = 'floating-reaction';
+  item.style.left = `${12 + Math.random() * 76}%`;
+  item.style.setProperty('--reaction-drift', `${Math.round((Math.random() - 0.5) * 90)}px`);
+  item.innerHTML = `<span class="floating-reaction-emoji"></span><span class="floating-reaction-name"></span>`;
+  $('.floating-reaction-emoji', item).textContent = reaction.reaction;
+  $('.floating-reaction-name', item).textContent = reaction.name || 'Participant';
+  overlay.appendChild(item);
+  item.addEventListener('animationend', () => item.remove(), { once: true });
+  // Remove each reaction as soon as its two-second floating animation ends.
+  setTimeout(() => item.remove(), 2000);
+}
+
 function renderMessages(messages) {
-  const thread = $('#chat-thread');
-  if (!thread) return;
-  const wasNearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 70;
-  thread.innerHTML = messages.slice(-8).map((message) => {
+  const threads = [$('#chat-thread'), $('#presentation-chat-thread')].filter(Boolean);
+  if (!threads.length) return;
+  const html = messages.filter((message) => message.kind !== 'reaction').slice(-8).map((message) => {
     if (message.kind === 'system') return `<div class="chat-event">${escapeHtml(message.text)} · ${timeShort(message.createdAt)}</div>`;
-    if (message.kind === 'reaction') return `<div class="chat-message"><div class="person-avatar">${escapeHtml(initials(message.name))}</div><div class="chat-message-body"><div class="chat-message-head"><strong>${escapeHtml(message.name)}</strong><time>${timeShort(message.createdAt)}</time></div><div class="chat-reaction">${escapeHtml(message.reaction)}</div></div></div>`;
     return `<div class="chat-message"><div class="person-avatar">${escapeHtml(initials(message.name))}</div><div class="chat-message-body"><div class="chat-message-head"><strong>${escapeHtml(message.name)}</strong><time>${timeShort(message.createdAt)}</time></div><div class="chat-message-text">${escapeHtml(message.text)}</div></div></div>`;
   }).join('');
-  if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
+  for (const thread of threads) {
+    const wasNearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 70;
+    thread.innerHTML = html;
+    if (wasNearBottom) thread.scrollTop = thread.scrollHeight;
+  }
 }
 
 function bindRoomEvents(room, self) {
+  $('#theme-toggle')?.addEventListener('click', cycleTheme);
   $('#share-link-btn').addEventListener('click', () => showRoomInvite(room));
+  $('#meeting-fullscreen')?.addEventListener('click', toggleMeetingFullscreen);
+  updateMeetingFullscreenButton();
   if (self.isHost) {
     $('#end-session-btn').addEventListener('click', async () => {
       if (!confirm('End this session for everyone? Temporary chat and notes will be cleared.')) return;
@@ -861,6 +1270,11 @@ function bindRoomEvents(room, self) {
   $('#chat-input').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('#chat-form').requestSubmit(); }
   });
+  $('#presentation-chat-form').addEventListener('submit', sendChat);
+  $('#presentation-chat-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('#presentation-chat-form').requestSubmit(); }
+  });
+  $$('[data-presentation-panel]').forEach((button) => button.addEventListener('click', () => setPresentationPanelTab(button.dataset.presentationPanel)));
   $('#shared-notes').addEventListener('input', () => {
     $('#notes-status').textContent = 'Saving changes…';
     clearTimeout(notesTimer);
@@ -890,9 +1304,69 @@ function bindRoomEvents(room, self) {
   $('#freeze-screen').addEventListener('click', toggleFreeze);
 }
 
+
+function isMeetingFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement || $('.room-shell')?.classList.contains('is-immersive'));
+}
+
+function updateMeetingFullscreenButton() {
+  const button = $('#meeting-fullscreen');
+  if (!button) return;
+  const active = isMeetingFullscreen();
+  button.innerHTML = svg(active ? 'compress' : 'expand');
+  button.title = active ? 'Exit full screen' : 'Enter full screen';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', String(active));
+}
+
+async function toggleMeetingFullscreen() {
+  const root = document.documentElement;
+  const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  try {
+    if (active) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else {
+      const request = root.requestFullscreen || root.webkitRequestFullscreen;
+      if (request) {
+        try { await request.call(root, { navigationUI: 'hide' }); }
+        catch { await request.call(root); }
+      } else {
+        // Keep the control useful in browsers without the Fullscreen API.
+        $('.room-shell')?.classList.toggle('is-immersive');
+      }
+    }
+  } catch (error) {
+    console.warn('Fullscreen mode is unavailable in this browser.', error);
+    $('.room-shell')?.classList.toggle('is-immersive');
+  }
+  updateMeetingFullscreenButton();
+}
+
+document.addEventListener('fullscreenchange', updateMeetingFullscreenButton);
+document.addEventListener('webkitfullscreenchange', updateMeetingFullscreenButton);
+
 function setRoomTab(name) {
   $$('.side-tab, .mobile-side-switch button').forEach((button) => button.classList.toggle('active', button.dataset.tab === name));
   $$('.side-tab-content').forEach((panel) => panel.classList.toggle('active', panel.id === `tab-${name}`));
+}
+function setPresentationPanelTab(name) {
+  const selected = name === 'chat' ? 'chat' : 'users';
+  $$('.presentation-panel-tab').forEach((button) => {
+    const active = button.dataset.presentationPanel === selected;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  $$('.presentation-panel-view').forEach((panel) => {
+    const active = panel.id === `presentation-panel-${selected}`;
+    panel.classList.toggle('active', active);
+    panel.hidden = !active;
+  });
+  if (selected === 'chat') {
+    const thread = $('#presentation-chat-thread');
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  }
 }
 function setStageZoom(value) {
   stageZoom = value;
@@ -911,19 +1385,29 @@ function toggleFreeze() {
 
 async function sendChat(event) {
   event.preventDefault();
-  const input = $('#chat-input');
+  const form = event.currentTarget;
+  const input = $('textarea', form) || $('#chat-input');
   const text = input.value.trim();
   if (!text) return;
   try {
     await api('/api/room/chat', { method: 'POST', body: JSON.stringify({ text }) });
     input.value = '';
     input.style.height = 'auto';
-    setRoomTab('chat');
+    if (form.id === 'presentation-chat-form') setPresentationPanelTab('chat');
+    else setRoomTab('chat');
   } catch (error) { showToast(error.message, 'error'); }
 }
 async function sendReaction(reaction) {
   try { await api('/api/room/react', { method: 'POST', body: JSON.stringify({ reaction }) }); }
   catch (error) { showToast(error.message, 'error'); }
+}
+async function setRoomMediaState(source, active) {
+  try {
+    const result = await api('/api/room/media-state', { method: 'POST', body: JSON.stringify({ source, active }) });
+    if (result.participant) applyParticipantMediaState(result.participant);
+  } catch (error) {
+    console.warn('Could not synchronize participant media state', error);
+  }
 }
 async function saveNotes() {
   const notes = $('#shared-notes')?.value ?? '';
@@ -983,7 +1467,9 @@ function updateStageMediaNotice() {
   if (!secure || !navigator.mediaDevices?.getUserMedia) {
     notice.innerHTML = `${svg('lock')} <span>This page is not a trusted secure context. Open the HTTPS SPECRI address and install the host certificate on this device before using camera, microphone or screen sharing.</span>`;
   } else if (livekitMode) {
-    const publishNote = livekitCanPublish ? 'This participant can publish media.' : 'Classroom participants are viewers; only the host can publish media. Team rooms allow up to 12 publishers.';
+    const publishNote = livekitCanPublishScreen
+      ? 'Microphone, camera and screen sharing are enabled for this participant.'
+      : 'Microphone and camera are enabled. Only the host can share the screen in a classroom.';
     notice.innerHTML = `${svg('lock')} <span>Connected to the self-hosted LiveKit SFU. Media stays on the local network. ${publishNote} Capacity still depends on host hardware, wired network, Wi-Fi access points and stream quality; large-room capacity must be benchmarked on the target setup.</span>`;
   } else {
     notice.innerHTML = `${svg('lock')} <span>Secure media is available. This room is using peer-to-peer media for up to 6 participants. Install the optional self-hosted LiveKit SFU to use a server-forwarded media plane for larger rooms.</span>`;
@@ -1004,63 +1490,145 @@ function loadLiveKitSdk() {
   return livekitSdkPromise;
 }
 
+function setRoomMediaControlPermissions({ microphone = false, camera = false, screen = false } = {}) {
+  const controls = [
+    ['#mic-toggle', microphone, 'Tap to enable microphone permission and publishing.'],
+    ['#camera-toggle', camera, 'Camera publishing is not enabled for this participant.'],
+    ['#screen-toggle', screen, 'Only the host can share their screen in a classroom.'],
+  ];
+  for (const [selector, allowed, title] of controls) {
+    const control = $(selector);
+    if (control) {
+      control.disabled = !allowed;
+      control.title = allowed ? '' : title;
+    }
+  }
+}
+
+function isHostMediaParticipant(participant) {
+  const identity = String(participant?.identity ?? '');
+  const knownParticipant = currentRoom?.participants?.find((person) => String(person.id) === identity);
+  if (knownParticipant) return Boolean(knownParticipant.isHost);
+  // Participant metadata is carried in the LiveKit token and remains available
+  // even if the local participant list has not refreshed yet.
+  try {
+    const metadata = JSON.parse(participant?.metadata || '{}');
+    return metadata.isHost === true;
+  } catch {
+    return false;
+  }
+}
 async function initializeRoomMedia(state) {
   livekitConnecting = true;
+  setRoomMediaControlPermissions({ microphone: false, camera: false, screen: false });
   let config;
   try { config = await api('/api/room/media-token', { method: 'POST', body: '{}' }); }
   catch (error) { livekitConnecting = false; throw error; }
   if (!config.enabled) {
     livekitConnecting = false;
     livekitMode = false;
+    const withinP2PLimit = (state.participantTotal ?? state.participants.length) <= 6;
+    setRoomMediaControlPermissions({
+      microphone: withinP2PLimit,
+      camera: withinP2PLimit,
+      screen: withinP2PLimit && (Boolean(state.self?.isHost) || state.room?.type === 'team'),
+    });
     updateStageMediaNotice();
     syncPeers(state.participants);
     return;
   }
   livekitConnecting = true;
-  livekitCanPublish = Boolean(config.canPublish);
+  livekitCanPublish = Boolean(config.canPublishScreen ?? config.canPublish);
+  livekitCanPublishAudio = Boolean(config.canPublishAudio ?? true);
+  livekitCanPublishCamera = Boolean(config.canPublishCamera ?? config.canPublish);
+  livekitCanPublishScreen = Boolean(config.canPublishScreen ?? config.canPublish);
   updateStageMediaNotice();
   const LK = await loadLiveKitSdk();
   const room = new LK.Room({ adaptiveStream: true, dynacast: true, stopLocalTrackOnUnpublish: false });
+  room.on(LK.RoomEvent.ActiveSpeakersChanged, (speakers = []) => {
+    const now = Date.now();
+    liveKitActiveSpeakerIds = new Set(speakers.map((participant) => String(participant.identity)));
+    for (const identity of liveKitActiveSpeakerIds) liveKitSpeakerLastActiveAt.set(identity, now);
+    for (const [identity, lastActiveAt] of liveKitSpeakerLastActiveAt) {
+      if (now - lastActiveAt > 15_000) liveKitSpeakerLastActiveAt.delete(identity);
+    }
+    refreshActiveSpeakerLayout();
+  });
   room.on(LK.RoomEvent.TrackSubscribed, (track, publication, participant) => {
     const element = track.attach();
-    const isHostPeer = Boolean(currentRoom?.participants?.find((person) => String(person.id) === String(participant.identity))?.isHost);
-    const isHostScreen = isHostPeer && publication.source === LK.Track.Source.ScreenShare;
+    const identity = String(participant.identity);
+    const isHostPeer = isHostMediaParticipant(participant);
+    const isScreen = publication.source === LK.Track.Source.ScreenShare;
     element.autoplay = true;
     element.playsInline = true;
     element.dataset.livekitTrackSid = publication.trackSid || track.sid || '';
-    element.dataset.peerId = String(participant.identity);
+    element.dataset.peerId = identity;
     if (track.kind === 'audio') {
       element.className = 'remote-audio';
       element.style.position = 'absolute';
       element.style.width = '1px';
       element.style.height = '1px';
       element.style.opacity = '0';
-    } else {
-      element.className = isHostScreen ? 'stage-video' : 'remote-tile';
-      if (!isHostScreen) {
-        element.style.position = 'absolute';
-        element.style.width = '150px';
-        element.style.height = '92px';
-        element.style.right = `${12 + $('#remote-media-root').querySelectorAll('.remote-tile').length * 160}px`;
-        element.style.bottom = '55px';
-        element.style.objectFit = 'cover';
-        element.style.zIndex = '2';
-      }
-    }
-    $('#remote-media-root')?.appendChild(element);
-    element.play?.().catch(() => {});
-    if (isHostScreen && track.kind === 'video') {
+      $('#remote-media-root')?.appendChild(element);
+    } else if (isScreen) {
+      activeScreenPresenterIds.add(identity);
+      setPresentationMode('sharing');
+      element.id = `livekit-screen-${identity}`;
+      element.className = 'stage-video';
+      element.muted = true;
+      element.dataset.mediaSource = 'screen';
+      $('#remote-media-root')?.appendChild(element);
       $('#stage-empty')?.style.setProperty('display', 'none');
       $('#stage-footer')?.style.setProperty('display', 'flex');
-      if ($('#stage-caption-text')) $('#stage-caption-text').textContent = 'LIVE MEDIA FROM HOST';
+      if ($('#stage-caption-text')) $('#stage-caption-text').textContent = `${isHostPeer ? 'HOST' : escapeHtml(participant.name || 'PARTICIPANT').toUpperCase()} · LIVE SCREEN`;
+      if ($('#stage-subtitle')) $('#stage-subtitle').textContent = `${participant.name || 'Participant'} is sharing their screen.`;
+    } else {
+      element.removeAttribute('id');
+      element.className = 'participant-tile-video';
+      element.muted = true;
+      const person = currentRoom?.participants?.find((item) => String(item.id) === identity)
+        || { id: identity, name: participant.name || 'Participant', isHost: isHostPeer, mediaState: { camera: true } };
+      const tile = ensureParticipantTile(person);
+      const oldVideo = $('.participant-tile-video', tile);
+      if (oldVideo && oldVideo !== element) oldVideo.remove();
+      element.hidden = false;
+      const avatar = $('.participant-tile-avatar', tile);
+      if (avatar) avatar.hidden = true;
+      $('.participant-tile-media', tile)?.appendChild(element);
+    }
+    element.play?.().catch(() => {});
+  });
+  room.on(LK.RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+    const identity = String(participant?.identity || '');
+    const wasScreen = publication?.source === LK.Track.Source.ScreenShare;
+    for (const element of track.detach()) element.remove();
+    if (wasScreen) {
+      activeScreenPresenterIds.delete(identity);
+      if (activeScreenPresenterIds.size) setPresentationMode('sharing');
+      else showHostStoppedScreenMessage(isHostMediaParticipant(participant), participant?.name || 'Presenter');
+    }
+    if (track.kind === 'audio' && identity) stopParticipantAudioMonitor(identity);
+    if (track.kind === 'video' && !wasScreen && identity) {
+      const person = currentRoom?.participants?.find((item) => String(item.id) === identity)
+        || { id: identity, name: participant?.name || 'Participant', isHost: isHostMediaParticipant(participant), mediaState: { camera: false } };
+      const tile = ensureParticipantTile(person);
+      const video = $('.participant-tile-video', tile);
+      if (video) { video.srcObject = null; video.hidden = true; }
+      $('.participant-tile-avatar', tile)?.removeAttribute('hidden');
     }
   });
-  room.on(LK.RoomEvent.TrackUnsubscribed, (track) => {
-    for (const element of track.detach()) element.remove();
-    if (!$('#remote-media-root')?.querySelector('video')) clearLocalPreviewIfNeeded();
-  });
   room.on(LK.RoomEvent.ParticipantDisconnected, (participant) => {
-    $$(`[data-peer-id="${CSS.escape(String(participant.identity))}"]`).forEach((element) => element.remove());
+    const identity = String(participant.identity);
+    liveKitActiveSpeakerIds.delete(identity);
+    stopParticipantAudioMonitor(identity);
+    refreshActiveSpeakerLayout();
+    $$(`[data-peer-id="${CSS.escape(identity)}"]`).forEach((element) => element.remove());
+    $$(`[data-gallery-person="${CSS.escape(identity)}"]`).forEach((element) => element.remove());
+    activeScreenPresenterIds.delete(identity);
+    const activePresenter = activeScreenPresenterIds.size > 0
+      || [...(currentRoom?.participants || []), currentRoom?.self].filter(Boolean)
+        .some((person) => String(person.id) !== identity && defaultMediaState(person).screen);
+    if (!activePresenter && presentationMode === 'sharing') showHostStoppedScreenMessage(false, participant?.name || 'Presenter');
   });
   room.on(LK.RoomEvent.Disconnected, () => {
     if (livekitRoom === room && currentRoom) showToast('The local SFU connection was interrupted. Reconnect to restore media.', 'error');
@@ -1082,9 +1650,10 @@ async function initializeRoomMedia(state) {
   livekitRoom = room;
   livekitMode = true;
   livekitConnecting = false;
-  ['#screen-toggle', '#mic-toggle', '#camera-toggle'].forEach((selector) => {
-    const control = $(selector);
-    if (control) { control.disabled = !livekitCanPublish; control.title = livekitCanPublish ? '' : 'Only the host can publish media in a classroom; team rooms allow up to 12 publishers.'; }
+  setRoomMediaControlPermissions({
+    microphone: livekitCanPublishAudio,
+    camera: livekitCanPublishCamera,
+    screen: livekitCanPublishScreen,
   });
   updateStageMediaNotice();
 }
@@ -1100,7 +1669,10 @@ async function unpublishLiveKitTrack(track) {
 }
 
 async function toggleScreenShare() {
-  if (livekitMode && !livekitCanPublish) return showToast('Only the host can share media in a classroom room. Team rooms allow publishing for up to 12 participants.', 'error');
+  if (currentRoom?.room?.type === 'classroom' && !currentRoom?.self?.isHost) {
+    return showToast('Only the host can share their screen in a classroom room.', 'error');
+  }
+  if (livekitMode && !livekitCanPublishScreen) return showToast('Screen sharing is not enabled for this participant.', 'error');
   const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
   if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (screenStream) {
@@ -1110,10 +1682,13 @@ async function toggleScreenShare() {
     if (livekitMode) await unpublishLiveKitTrack(oldTrack);
     oldStream.getTracks().forEach((track) => track.stop());
     if (!livekitMode) await setLocalTrack('video', cameraTrack);
+    await setRoomMediaState('screen', false);
     $('#screen-toggle')?.classList.remove('active');
     $('#screen-toggle').innerHTML = `${svg('screen')}<span>Share screen</span>`;
-    if (cameraTrack) showLocalPreview(localCameraStream, 'Camera preview');
-    else clearLocalPreviewIfNeeded();
+    $('#screen-toggle').setAttribute('aria-label', 'Share your screen');
+    $('#screen-toggle').title = 'Share your screen';
+    if (cameraTrack) showLocalCameraPreview(localCameraStream);
+    showHostStoppedScreenMessage(Boolean(currentRoom?.self?.isHost), currentRoom?.self?.name || 'Host');
     return;
   }
   if (!navigator.mediaDevices?.getDisplayMedia) {
@@ -1130,16 +1705,21 @@ async function toggleScreenShare() {
         if (livekitMode) await unpublishLiveKitTrack(track);
         screenStream = null;
         if (!livekitMode) await setLocalTrack('video', cameraTrack);
+        await setRoomMediaState('screen', false);
         $('#screen-toggle')?.classList.remove('active');
         if ($('#screen-toggle')) $('#screen-toggle').innerHTML = `${svg('screen')}<span>Share screen</span>`;
-        if (cameraTrack) showLocalPreview(localCameraStream, 'Camera preview'); else clearLocalPreviewIfNeeded();
+        if (cameraTrack) showLocalCameraPreview(localCameraStream);
+        showHostStoppedScreenMessage(Boolean(currentRoom?.self?.isHost), currentRoom?.self?.name || 'Host');
       }
     });
     if (livekitMode) await publishLiveKitTrack(track, window.LivekitClient.Track.Source.ScreenShare, 'screen-share');
     else await setLocalTrack('video', track);
+    await setRoomMediaState('screen', true);
     showLocalPreview(screenStream, 'Your screen · Live');
     $('#screen-toggle')?.classList.add('active');
     $('#screen-toggle').innerHTML = `${svg('screen')}<span>Stop sharing</span>`;
+    $('#screen-toggle').setAttribute('aria-label', 'Stop sharing your screen');
+    $('#screen-toggle').title = 'Stop sharing your screen';
     if ($('#stage-subtitle')) $('#stage-subtitle').textContent = 'Your screen is being shared with this room.';
   } catch (error) {
     screenStream = null;
@@ -1148,32 +1728,47 @@ async function toggleScreenShare() {
 }
 
 async function toggleMic() {
-  if (livekitMode && !livekitCanPublish) return showToast('Only the host can publish media in a classroom room.', 'error');
+  if (livekitMode && !livekitCanPublishAudio) return showToast('Microphone publishing is not enabled for this participant.', 'error');
   const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
   if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (micTrack) {
     if (livekitMode) await unpublishLiveKitTrack(micTrack);
     micTrack.stop();
+    stopParticipantAudioMonitor(currentRoom?.self?.id);
     micTrack = null;
     localAudioStream = null;
     if (!livekitMode) await setLocalTrack('audio', null);
+    await setRoomMediaState('microphone', false);
     $('#mic-toggle').classList.remove('active');
     $('#mic-toggle').innerHTML = `${svg('mic')}<span>Mic off</span>`;
+    $('#mic-toggle').setAttribute('aria-label', 'Turn microphone on');
+    $('#mic-toggle').title = 'Turn microphone on';
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia) return showToast('Microphone access needs the trusted SPECRI HTTPS address on this device.', 'error');
   try {
     localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     micTrack = localAudioStream.getAudioTracks()[0];
+    monitorParticipantAudio(currentRoom?.self?.id, localAudioStream);
     if (livekitMode) await publishLiveKitTrack(micTrack, window.LivekitClient.Track.Source.Microphone, 'microphone');
     else await setLocalTrack('audio', micTrack);
+    await setRoomMediaState('microphone', true);
     $('#mic-toggle').classList.add('active');
     $('#mic-toggle').innerHTML = `${svg('mic')}<span>Mic on</span>`;
-  } catch (error) { showToast(error.message || 'Microphone access was denied.', 'error'); }
+    $('#mic-toggle').setAttribute('aria-label', 'Turn microphone off');
+    $('#mic-toggle').title = 'Turn microphone off';
+  } catch (error) {
+    const message = error.name === 'NotAllowedError'
+      ? 'Microphone permission was blocked. Allow Microphone for this site in your browser and phone settings, then try again.'
+      : error.name === 'NotFoundError'
+        ? 'No microphone was found on this device.'
+        : error.message || 'Microphone access was denied.';
+    showToast(message, 'error');
+  }
 }
 
 async function toggleCamera() {
-  if (livekitMode && !livekitCanPublish) return showToast('Only the host can publish media in a classroom room.', 'error');
+  if (livekitMode && !livekitCanPublishCamera) return showToast('Camera publishing is not enabled for this participant.', 'error');
   const total = currentRoom?.participantTotal ?? currentRoom?.participants?.length ?? 1;
   if (!livekitMode && total > 6) return showToast('This room has more than 6 participants. Configure the local LiveKit SFU to enable media beyond the small-room peer-to-peer limit.', 'error');
   if (cameraTrack) {
@@ -1182,8 +1777,15 @@ async function toggleCamera() {
     cameraTrack = null;
     localCameraStream = null;
     if (!livekitMode && !screenStream) await setLocalTrack('video', null);
+    await setRoomMediaState('camera', false);
     $('#camera-toggle').classList.remove('active');
     $('#camera-toggle').innerHTML = `${svg('camera')}<span>Camera off</span>`;
+    $('#camera-toggle').setAttribute('aria-label', 'Turn camera on');
+    $('#camera-toggle').title = 'Turn camera on';
+    const ownTile = $(`[data-gallery-person="${CSS.escape(String(currentRoom.self.id))}"]`);
+    const ownVideo = $('.participant-tile-video', ownTile || document.createElement('div'));
+    if (ownVideo) { ownVideo.srcObject = null; ownVideo.hidden = true; }
+    $('.participant-tile-avatar', ownTile || document.createElement('div'))?.removeAttribute('hidden');
     if (!screenStream) clearLocalPreviewIfNeeded();
     return;
   }
@@ -1193,13 +1795,18 @@ async function toggleCamera() {
     cameraTrack = localCameraStream.getVideoTracks()[0];
     if (livekitMode) await publishLiveKitTrack(cameraTrack, window.LivekitClient.Track.Source.Camera, 'camera');
     else if (!screenStream) await setLocalTrack('video', cameraTrack);
-    if (!screenStream) showLocalPreview(localCameraStream, 'Your camera');
+    await setRoomMediaState('camera', true);
+    if (!screenStream) showLocalCameraPreview(localCameraStream);
     $('#camera-toggle').classList.add('active');
     $('#camera-toggle').innerHTML = `${svg('camera')}<span>Camera on</span>`;
+    $('#camera-toggle').setAttribute('aria-label', 'Turn camera off');
+    $('#camera-toggle').title = 'Turn camera off';
   } catch (error) { showToast(error.message || 'Camera access was denied.', 'error'); }
 }
 
 function showLocalPreview(stream, caption) {
+  if (currentRoom?.self?.id) activeScreenPresenterIds.add(String(currentRoom.self.id));
+  setPresentationMode('sharing');
   const root = $('#remote-media-root');
   if (!root) return;
   let video = $('#stage-video-main');
@@ -1217,16 +1824,22 @@ function showLocalPreview(stream, caption) {
   video.play().catch(() => {});
   $('#stage-empty')?.style.setProperty('display', 'none');
   $('#stage-footer')?.style.setProperty('display', 'flex');
-  $('#stage-caption-text').textContent = caption.toUpperCase();
+  if ($('#stage-caption-text')) $('#stage-caption-text').textContent = caption.toUpperCase();
+  if ($('#stage-subtitle')) $('#stage-subtitle').textContent = 'Your screen is being shared with this room.';
   isFrozen = false;
   if ($('#freeze-screen')) $('#freeze-screen').innerHTML = `${svg('freeze')} Freeze`;
+}
+
+function showLocalCameraPreview(stream) {
+  if (!currentRoom?.self) return;
+  attachParticipantVideo(currentRoom.self.id, stream, { muted: true });
 }
 function clearLocalPreviewIfNeeded() {
   const video = $('#stage-video-main');
   if (video) video.remove();
   const anyRemote = $('#remote-media-root')?.querySelector('.stage-video, .remote-tile');
   if (!anyRemote) {
-    $('#stage-empty')?.style.setProperty('display', 'block');
+    $('#stage-empty')?.style.setProperty('display', 'flex');
     $('#stage-footer')?.style.setProperty('display', 'none');
     if ($('#stage-subtitle') && currentRoom?.self?.isHost) $('#stage-subtitle').textContent = 'Start sharing your screen to bring everyone together.';
   }
@@ -1235,9 +1848,14 @@ function clearLocalPreviewIfNeeded() {
 async function setLocalTrack(kind, track) {
   const tasks = [];
   for (const [peerId, peer] of peerConnections) {
-    const transceiver = peer.pc.getTransceivers().find((item) => item.receiver?.track?.kind === kind || item.sender?.track?.kind === kind);
-    if (!transceiver) continue;
     tasks.push((async () => {
+      let transceiver = peer.pc.getTransceivers().find((item) =>
+        item.receiver?.track?.kind === kind || item.sender?.track?.kind === kind
+      );
+      if (!transceiver) {
+        if (!track) return;
+        transceiver = peer.pc.addTransceiver(kind, { direction: 'recvonly' });
+      }
       await transceiver.sender.replaceTrack(track || null);
       transceiver.direction = track ? 'sendrecv' : 'recvonly';
       requestPeerNegotiation(peerId);
@@ -1277,14 +1895,59 @@ async function syncPeers(participants) {
   }
 }
 
+function getActiveLocalTrack(kind) {
+  const candidates = kind === 'audio'
+    ? [micTrack, ...(localAudioStream?.getAudioTracks?.() || [])]
+    : [screenStream?.getVideoTracks?.()[0], cameraTrack, ...(localCameraStream?.getVideoTracks?.() || [])];
+  return candidates.find((track) => track && track.readyState === 'live') || null;
+}
+function getStreamForLocalTrack(track) {
+  for (const stream of [screenStream, localCameraStream, localAudioStream]) {
+    if (stream?.getTracks().includes(track)) return stream;
+  }
+  return new MediaStream([track]);
+}
+function addPeerMediaTransceiver(pc, kind) {
+  const track = getActiveLocalTrack(kind);
+  if (track) {
+    return pc.addTransceiver(track, {
+      direction: 'sendrecv',
+      streams: [getStreamForLocalTrack(track)],
+    });
+  }
+  return pc.addTransceiver(kind, { direction: 'recvonly' });
+}
+async function syncPeerLocalTracks(peer) {
+  for (const kind of ['audio', 'video']) {
+    const track = getActiveLocalTrack(kind);
+    const transceiver = peer.pc.getTransceivers().find((item) =>
+      item.receiver?.track?.kind === kind || item.sender?.track?.kind === kind
+    );
+    if (!transceiver) {
+      if (track) {
+        peer.pc.addTransceiver(track, {
+          direction: 'sendrecv',
+          streams: [getStreamForLocalTrack(track)],
+        });
+      }
+      continue;
+    }
+    if (transceiver.sender.track !== track) {
+      await transceiver.sender.replaceTrack(track);
+    }
+    transceiver.direction = track ? 'sendrecv' : 'recvonly';
+  }
+}
 function createPeer(peerId, initiator) {
   if (peerConnections.has(peerId) || !window.RTCPeerConnection) return peerConnections.get(peerId);
   const pc = new RTCPeerConnection({ iceServers: [] });
   const peer = { pc, candidates: [], remoteStream: null };
   peerConnections.set(peerId, peer);
   if (initiator) {
-    pc.addTransceiver('audio', { direction: 'sendrecv' });
-    pc.addTransceiver('video', { direction: 'sendrecv' });
+    // Seed new peers with media that is already active. This is essential when
+    // a participant joins after the host has started presenting.
+    addPeerMediaTransceiver(pc, 'audio');
+    addPeerMediaTransceiver(pc, 'video');
   }
   pc.onicecandidate = (event) => { if (event.candidate) sendSignal(peerId, 'candidate', event.candidate.toJSON()); };
   pc.ontrack = (event) => {
@@ -1306,6 +1969,10 @@ async function renegotiate(peerId) {
   const peer = peerConnections.get(peerId);
   if (!peer || peer.pc.signalingState !== 'stable') return;
   try {
+    // Re-check current media immediately before generating SDP. The host may
+    // have started sharing before this participant joined the room.
+    await syncPeerLocalTracks(peer);
+    if (peer.pc.signalingState !== 'stable') return;
     const offer = await peer.pc.createOffer();
     await peer.pc.setLocalDescription(offer);
     await sendSignal(peerId, 'offer', peer.pc.localDescription.toJSON());
@@ -1324,7 +1991,9 @@ async function handleSignal(signal) {
     if (!peer) peer = createPeer(signal.from, false);
     try {
       await peer.pc.setRemoteDescription(new RTCSessionDescription(signal.data));
-      for (const transceiver of peer.pc.getTransceivers()) transceiver.direction = 'sendrecv';
+      // Attach any media already active on this device before creating the
+      // answer. Do not force every transceiver to send when no local track exists.
+      await syncPeerLocalTracks(peer);
       for (const candidate of peer.candidates.splice(0)) await peer.pc.addIceCandidate(candidate);
       const answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
@@ -1347,41 +2016,38 @@ async function handleSignal(signal) {
 }
 
 function renderRemoteStream(peerId, stream) {
-  const participant = currentRoom?.participants?.find((person) => person.id === peerId);
-  const isHostPeer = Boolean(participant?.isHost);
-  const root = $('#remote-media-root');
-  if (!root) return;
-  let video = $(`#remote-${peerId}`);
-  if (!video) {
-    video = document.createElement('video');
-    video.id = `remote-${peerId}`;
-    video.className = isHostPeer ? 'stage-video' : 'remote-tile';
-    video.autoplay = true;
-    video.playsInline = true;
-    video.dataset.peerId = peerId;
-    if (isHostPeer) video.muted = false;
-    else {
-      video.style.position = 'absolute';
-      video.style.width = '150px';
-      video.style.height = '92px';
-      video.style.right = `${12 + root.querySelectorAll('.remote-tile').length * 160}px`;
-      video.style.bottom = '55px';
-      video.style.objectFit = 'cover';
-      video.style.zIndex = '2';
-      video.style.border = '2px solid #fff';
-      video.style.borderRadius = '9px';
-      video.style.background = '#171715';
-      video.style.boxShadow = '0 5px 18px rgba(0,0,0,.18)';
+  if (!stream || !currentRoom) return;
+  const participant = currentRoom.participants.find((person) => String(person.id) === String(peerId));
+  if (!participant) return;
+  attachRemoteAudio(peerId, stream);
+  const media = defaultMediaState(participant);
+  const videoTracks = stream.getVideoTracks?.() || [];
+  if (!videoTracks.length) return;
+  const videoStream = new MediaStream(videoTracks);
+  if (media.screen) {
+    activeScreenPresenterIds.add(String(peerId));
+    setPresentationMode('sharing');
+    const root = $('#remote-media-root');
+    let video = $(`#remote-screen-${CSS.escape(String(peerId))}`, root);
+    if (!video) {
+      video = document.createElement('video');
+      video.id = `remote-screen-${peerId}`;
+      video.className = 'stage-video';
+      video.autoplay = true;
+      video.playsInline = true;
+      video.muted = true;
+      video.dataset.peerId = String(peerId);
+      video.dataset.mediaSource = 'screen';
+      root.appendChild(video);
     }
-    root.appendChild(video);
-  }
-  video.srcObject = stream;
-  video.play().catch(() => {});
-  if (isHostPeer) {
+    video.srcObject = videoStream;
+    video.play().catch(() => {});
     $('#stage-empty')?.style.setProperty('display', 'none');
     $('#stage-footer')?.style.setProperty('display', 'flex');
-    $('#stage-caption-text').textContent = 'LIVE SCREEN FROM HOST';
-    video.style.transform = `scale(${stageZoom})`;
+    if ($('#stage-caption-text')) $('#stage-caption-text').textContent = `${participant.isHost ? 'HOST' : escapeHtml(participant.name).toUpperCase()} · LIVE SCREEN`;
+    if ($('#stage-subtitle')) $('#stage-subtitle').textContent = `${participant.name} is sharing their screen.`;
+  } else if (media.camera) {
+    attachParticipantVideo(peerId, videoStream, { muted: true });
   }
 }
 
@@ -1393,6 +2059,11 @@ async function refreshRoomState() {
     const oldPeople = currentRoom.participants.map((person) => person.id).join('|');
     const oldTotal = currentRoom.participantTotal ?? currentRoom.participants.length;
     currentRoom = state;
+    const statePresenters = [...(state.participants || []), state.self].filter(Boolean)
+      .filter((person) => defaultMediaState(person).screen);
+    for (const person of statePresenters) activeScreenPresenterIds.add(String(person.id));
+    const activePresenter = statePresenters.length > 0 || activeScreenPresenterIds.size > 0;
+    if (activePresenter) setPresentationMode('sharing');
     renderParticipants(state.participants);
     renderMessages(state.messages);
     if (state.notes !== lastNotesValue && document.activeElement !== $('#shared-notes')) {
@@ -1416,9 +2087,17 @@ function handleRealtimeEvent(type, payload) {
     renderParticipants(currentRoom.participants);
     syncPeers(currentRoom.participants);
   } else if (type === 'participant-left') {
+    const departing = currentRoom.participants.find((person) => String(person.id) === String(payload.participantId));
+    liveKitActiveSpeakerIds.delete(String(payload.participantId));
+    stopParticipantAudioMonitor(payload.participantId);
+    refreshActiveSpeakerLayout();
     currentRoom.participantTotal = payload.participantCount ?? Math.max(0, currentRoom.participantTotal - 1);
     currentRoom.room.participantCount = currentRoom.participantTotal;
     currentRoom.participants = currentRoom.participants.filter((person) => person.id !== payload.participantId);
+    activeScreenPresenterIds.delete(String(payload.participantId));
+    const activePresenter = activeScreenPresenterIds.size > 0
+      || [...currentRoom.participants, currentRoom.self].some((person) => defaultMediaState(person).screen);
+    if (!activePresenter && presentationMode === 'sharing') showHostStoppedScreenMessage(Boolean(departing?.isHost), departing?.name || 'Presenter');
     renderParticipants(currentRoom.participants);
     syncPeers(currentRoom.participants);
   } else if (type === 'chat') {
@@ -1427,6 +2106,10 @@ function handleRealtimeEvent(type, payload) {
       if (currentRoom.messages.length > 120) currentRoom.messages.splice(0, currentRoom.messages.length - 120);
       renderMessages(currentRoom.messages);
     }
+  } else if (type === 'reaction') {
+    showFloatingReaction(payload.reaction);
+  } else if (type === 'media-state') {
+    applyParticipantMediaState(payload.participant);
   } else if (type === 'notes-updated') {
     currentRoom.notes = payload.notes || '';
     if (payload.participantId !== currentRoom.self.id && document.activeElement !== $('#shared-notes')) {
@@ -1515,6 +2198,9 @@ function renderMarkers(markers = []) {
 
 function startRoomLoops(code) {
   cleanupRoomLoops();
+  // Peer-to-peer rooms infer active speakers from the incoming audio level;
+  // LiveKit's native active-speaker event populates the same layout state.
+  speakerLayoutTimer = setInterval(() => { if (!livekitMode) sampleParticipantAudioLevels(); }, 160);
   // Reconcile occasionally; realtime deltas arrive over one persistent SSE stream.
   pollTimer = setInterval(refreshRoomState, 30000);
   eventAbortController = new AbortController();
@@ -1523,6 +2209,7 @@ function startRoomLoops(code) {
 }
 function cleanupRoomLoops() {
   clearInterval(dashboardRefreshTimer);
+  clearInterval(speakerLayoutTimer);
   clearInterval(pollTimer);
   clearInterval(signalTimer);
   clearTimeout(notesTimer);
@@ -1532,11 +2219,21 @@ function cleanupRoomLoops() {
   livekitRoom = null;
   livekitMode = false;
   livekitCanPublish = true;
+  livekitCanPublishAudio = true;
+  livekitCanPublishCamera = true;
+  livekitCanPublishScreen = true;
   livekitConnecting = false;
   dashboardRefreshTimer = null;
   pollTimer = null;
   signalTimer = null;
   notesTimer = null;
+  speakerLayoutTimer = null;
+  for (const id of [...speakerAudioMonitors.keys()]) stopParticipantAudioMonitor(id);
+  if (speakerAudioContext) { speakerAudioContext.close().catch(() => {}); speakerAudioContext = null; }
+  p2pSpeakerLastActiveAt.clear();
+  liveKitActiveSpeakerIds.clear();
+  liveKitSpeakerLastActiveAt.clear();
+  activeSpeakerIds.clear();
   ['#screen-toggle', '#mic-toggle', '#camera-toggle'].forEach((selector) => {
     const control = $(selector);
     if (control) { control.disabled = false; control.title = ''; }
@@ -1549,6 +2246,8 @@ function cleanupRoomLoops() {
   if (localAudioStream) localAudioStream.getTracks().forEach((track) => track.stop());
   if (localCameraStream) localCameraStream.getTracks().forEach((track) => track.stop());
   screenStream = null;
+  presentationMode = 'gallery';
+  activeScreenPresenterIds.clear();
   localAudioStream = null;
   localCameraStream = null;
   micTrack = null;

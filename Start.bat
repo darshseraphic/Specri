@@ -12,7 +12,7 @@ echo Checking for Node.js...
 where node >nul 2>nul
 if errorlevel 1 (
   echo.
-  echo Node.js 22.21 or newer was not found on this computer.
+  echo Node.js 22.22 or newer was not found on this computer.
   echo Install an active Node.js LTS release from https://nodejs.org/
   echo Then double-click Start.bat again.
   echo.

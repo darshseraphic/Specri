@@ -6,13 +6,15 @@
 
 <p align="center"><strong>Your collaboration environment, running locally.</strong></p>
 
+<p align="center"><strong>Version v2.22.5</strong></p>
+
 <p align="center">
   A local-first collaboration workspace for classrooms, computer labs, workshops and office teams.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg"></a>
-  <img alt="Node.js 22.21+" src="https://img.shields.io/badge/Node.js-22.21%2B-brightgreen.svg">
+  <img alt="Node.js 22.22+" src="https://img.shields.io/badge/Node.js-22.22%2B-brightgreen.svg">
   <img alt="Status: early demo" src="https://img.shields.io/badge/status-early%20demo-orange.svg">
 </p>
 
@@ -68,6 +70,8 @@ Typical environments include:
 | Optional self-hosted LiveKit SFU | Integrated; install with `tools/install-livekit-sfu.ps1` and Docker Desktop host networking |
 | Server-sent events (SSE) | Implemented for realtime room events |
 | Light, Dark and System themes | Implemented |
+| In-meeting theme control | Implemented; the meeting-header button sits immediately left of Share invite and uses the same saved Light, Dark or System preference as Home |
+| Centered shared-canvas ready state | Implemented; the canvas icon, heading, explanation and Share your screen action are centered inside the stage |
 | Mobile, tablet and desktop layouts | Responsive UI implemented; manual browser/device validation is still required |
 | Multi-server discovery and distributed sessions | Planned |
 | PostgreSQL persistence and Redis coordination | Planned |
@@ -75,13 +79,15 @@ Typical environments include:
 | File uploads and file sharing | Planned |
 
 
+The meeting header includes the same Light/Dark/System theme control as Home, positioned immediately to the left of **Share invite**. Its choice is stored in the browser's `specri_theme` preference and is reflected across open SPECRI tabs. When the shared stage is empty, its icon, **The shared canvas** label, room-ready message and **Share your screen** action are centered within the stage on desktop and mobile.
+
 The product may display controls and concepts that are still being refined. Refer to [`ROADMAP.md`](ROADMAP.md) for the distinction between implemented, in-progress and planned work.
 
 ## Quick start
 
 ### Requirements
 
-- **Node.js 22.21 or newer.** The core API uses Node.js built-in modules. The optional LiveKit browser SDK is separately installed and served locally when SFU mode is enabled.
+- **Node.js 22.22 or newer.** The core API uses Node.js built-in modules. The optional LiveKit browser SDK is separately installed and served locally when SFU mode is enabled.
 - **Windows 10/11** for the supplied `Start.bat` launcher.
 - A private Wi-Fi or wired LAN that allows client devices to reach the host computer.
 - A current browser on participant devices (Chrome, Edge, Firefox or Safari).
@@ -90,7 +96,7 @@ The product may display controls and concepts that are still being refined. Refe
 
 1. Download or clone this repository.
 2. Extract it, if downloaded as an archive.
-3. Install Node.js 22.21 or newer.
+3. Install Node.js 22.22 or newer.
 4. Optional: copy `.env.example` to `.env` and adjust the settings.
 5. Double-click `Start.bat`.
 6. Keep the terminal window open while the workspace is in use.
@@ -236,12 +242,8 @@ These controls do not make the demo production-secure. Review [`SECURITY.md`](SE
 
 ```text
 specri/
-├── .github/
-│   ├── ISSUE_TEMPLATE/
-│   ├── workflows/             # CI and CodeQL
-│   ├── dependabot.yml
-│   └── SECURITY_SETUP.md
-├── docs/                      # Deployment, testing, scaling and GitHub release docs
+├── docs/                      # Deployment, testing, scaling, licensing and GitHub release docs
+│   └── LICENSING.md            # SPECRI-specific AGPL licensing summary
 ├── public/
 │   ├── assets/                # SPECRI symbol and asset notes
 │   ├── AGPL-3.0.txt            # Browser-readable license copy
@@ -254,7 +256,10 @@ specri/
 ├── src/
 │   └── server.js               # HTTPS API, auth, room lifecycle, SFU token minting and static server
 ├── tests/
-│   └── smoke.test.js           # End-to-end integration smoke test
+│   ├── field-test-assets.test.js
+│   ├── room-media-ui.test.js
+│   ├── screen-share-late-join.test.js
+│   └── smoke.test.js           # Browser assets, media UX and backend integration tests
 ├── tools/
 │   └── load-test.js            # Synthetic control-plane load test
 ├── data/                       # Local runtime configuration (not committed)
@@ -269,7 +274,6 @@ specri/
 ├── CONTRIBUTING.md
 ├── GUIDE.md
 ├── LICENSE
-├── LICENSE.md
 ├── package.json
 ├── package-lock.json
 ├── README.md
@@ -283,7 +287,7 @@ specri/
 
 Copyright (C) 2026 **darshseraphic**.
 
-SPECRI is free software licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`). See [`LICENSE`](LICENSE) for the complete license text and [`LICENSE.md`](LICENSE.md) for a plain-language project licensing summary.
+SPECRI is free software licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`). See [`LICENSE`](LICENSE) for the complete license text and [`docs/LICENSING.md`](docs/LICENSING.md) for a plain-language project licensing summary.
 
 AGPL allows commercial use, copying, modification and redistribution when its conditions are followed. It is not a no-sale or no-fork license. It requires source availability and the same license for covered modified versions, including the network-use requirements in section 13. The AGPL does not grant trademark rights in the SPECRI name or logo.
 
@@ -305,3 +309,10 @@ Maintainer: [@darshseraphic](https://github.com/darshseraphic) · [darsh.seraphi
 - [docs/SCALING.md](docs/SCALING.md) — proposed 1,000+ viewer architecture.
 - [docs/GITHUB_RELEASE.md](docs/GITHUB_RELEASE.md) — initial GitHub push, branch protection and release checklist.
 - [CHANGELOG.md](CHANGELOG.md) — notable changes.
+
+
+## Meeting media and reactions
+- Participant camera feeds appear in a responsive video grid; a participant's name/avatar remains visible when their camera is off.
+- Room reactions float over the shared stage and are not stored as chat messages.
+- In LiveKit classroom rooms, participants can publish microphone and camera media while screen sharing remains host-controlled.
+- Microphone permission is requested only after the participant taps the microphone control; browsers require this user gesture.

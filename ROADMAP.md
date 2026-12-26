@@ -17,6 +17,7 @@ This roadmap separates current behaviour from possible future work. Priorities m
 - [x] Optional self-hosted LiveKit SFU integration with server-minted room tokens and a local browser SDK bundle path.
 - [x] Mobile SSE reconnect and state reconciliation on visibility/online resume.
 - [x] Light, Dark and System themes.
+- [x] Shared Light/Dark/System theme control in the meeting header, plus a centered empty-state action in the shared canvas.
 - [x] Automated server integration smoke tests and CI scaffolding.
 
 ## Near-term priorities

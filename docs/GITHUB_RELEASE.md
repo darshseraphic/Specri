@@ -38,26 +38,26 @@ git push -u origin main
 
 Review the staged diff before committing. If the repository already exists locally or has a remote, inspect it first rather than repeating `git init` or `git remote add` blindly.
 
-## 4. Confirm continuous integration
+## 4. Run validation before publishing
 
-After the push, open the repository's **Actions** tab. The `CI` workflow should run on the push across Node.js 22, 24 and 26. It performs:
+Run the same checks locally before pushing:
 
-- locked dependency installation (`npm ci`);
-- JavaScript syntax checks;
-- backend/API integration smoke tests, including SSE;
-- npm dependency audit.
+```bash
+npm ci
+npm run check
+npm test
+npm audit --audit-level=high
+```
 
-The separate `CodeQL` workflow scans JavaScript/TypeScript on pushes and pull requests targeting `main`, on a weekly schedule, and on manual dispatch. The first successful run may take several minutes.
+The repository archive may not include GitHub Actions workflow files. Confirm the **Actions** tab actually contains a CI workflow before describing continuous integration as enabled. If no workflow is present, add one that runs `npm ci`, `npm run check`, `npm test` and `npm audit --audit-level=high` on pushes and pull requests to `main`.
 
 ## 5. Enable GitHub security settings manually
 
-Workflow files and `dependabot.yml` do not enable every repository setting. As repository administrator, open **Settings → Security** (or **Code security and analysis**, depending on the GitHub UI) and review the settings checklist in [`../.github/SECURITY_SETUP.md`](../.github/SECURITY_SETUP.md).
-
-At minimum, enable the dependency graph, Dependabot alerts, Dependabot security updates, secret scanning and push protection where available. Confirm CodeQL/code scanning uploads results. Some controls depend on repository visibility and the GitHub plan.
+As repository administrator, open **Settings → Security** (or **Code security and analysis**, depending on the GitHub UI). Review the dependency graph, Dependabot alerts, Dependabot security updates, secret scanning and push protection where available. Add and enable CodeQL/code scanning if it is supported by the repository. Availability of some controls depends on repository visibility and the GitHub plan.
 
 ## 6. Protect the main branch
 
-After the first successful workflow run, configure a branch protection rule or ruleset for `main`:
+After the first successful CI run (once a workflow has been added and completed), configure a branch protection rule or ruleset for `main`:
 
 - require pull requests before merging;
 - require the `CI` status checks to pass;
